@@ -4,6 +4,7 @@ import net from 'node:net'
 import path from 'node:path'
 import url from 'node:url'
 import { createRequire } from 'node:module'
+import { HOST_PROVIDED_EXTENSION_PACKAGES } from './build-pi-package-release.mjs'
 
 const scriptDir = path.dirname(url.fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(scriptDir, '..')
@@ -54,6 +55,27 @@ function assertPiManifestPaths({ pkgDir }) {
   }
 }
 
+function resolvePiCodingAgentPackageJson({ hostRequire, baseJiti, parentUrl }) {
+  try {
+    return hostRequire.resolve('@earendil-works/pi-coding-agent/package.json')
+  } catch {
+    const resolved = baseJiti.esmResolve('@earendil-works/pi-coding-agent', parentUrl)
+    const entryPath = resolved.startsWith('file:') ? url.fileURLToPath(resolved) : resolved
+    let dir = path.dirname(entryPath)
+    while (dir !== path.dirname(dir)) {
+      const candidate = path.join(dir, 'package.json')
+      if (
+        fs.existsSync(candidate) &&
+        JSON.parse(fs.readFileSync(candidate, 'utf8')).name === '@earendil-works/pi-coding-agent'
+      ) {
+        return candidate
+      }
+      dir = path.dirname(dir)
+    }
+    throw new Error(`Could not locate @earendil-works/pi-coding-agent/package.json from ${entryPath}`)
+  }
+}
+
 function createHostJiti({ pkgDir }) {
   const piPackageJson = path.join(repoRoot, 'pi', 'package.json')
   const hostRequire = createRequire(piPackageJson)
@@ -67,6 +89,19 @@ function createHostJiti({ pkgDir }) {
     '@earendil-works/pi-tui',
   ]) {
     alias[name] = url.fileURLToPath(baseJiti.esmResolve(name, parentUrl))
+  }
+  try {
+    alias['@earendil-works/pi-agent-core'] = url.fileURLToPath(
+      baseJiti.esmResolve('@earendil-works/pi-agent-core', parentUrl),
+    )
+  } catch {
+    // Optional when the host does not resolve pi-agent-core from pi/package.json
+  }
+  const piCodingAgentRequire = createRequire(
+    resolvePiCodingAgentPackageJson({ hostRequire, baseJiti, parentUrl }),
+  )
+  for (const specifier of ['typebox', 'typebox/compile', 'typebox/value']) {
+    alias[specifier] = piCodingAgentRequire.resolve(specifier)
   }
   return createJiti(path.join(pkgDir, 'extensions', 'index.ts'), {
     alias,
@@ -87,8 +122,35 @@ async function checkPlaywrightCore({ pkgDir, installer }) {
   console.log(`[${installer}] @xmorse/playwright-core imported from installed package (chromium.launch OK)`)
 }
 
+function assertNoHostProvidedInstall({ pkgDir, installer }) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
+  for (const field of ['dependencies', 'optionalDependencies']) {
+    const hostNames = Object.keys(pkg[field] || {}).filter((name) => {
+      return HOST_PROVIDED_EXTENSION_PACKAGES.has(name)
+    })
+    if (hostNames.length > 0) {
+      throw new Error(
+        `[${installer}] package.json ${field} contains host-provided packages: ${hostNames.join(', ')}`,
+      )
+    }
+  }
+  if (pkg.peerDependencies?.typebox !== '*') {
+    throw new Error(`[${installer}] package.json peerDependencies.typebox must be "*"`)
+  }
+  for (const relative of [
+    path.join('node_modules', 'typebox'),
+    path.join('node_modules', '@earendil-works', 'pi-coding-agent'),
+  ]) {
+    if (fs.existsSync(path.join(pkgDir, relative))) {
+      throw new Error(`[${installer}] host-provided package must not be installed locally: ${relative}`)
+    }
+  }
+  console.log(`[${installer}] manifest and node_modules contain no host-provided package installs`)
+}
+
 async function checkExtensionsAndBundledEntry({ pkgDir, installer }) {
   assertPiManifestPaths({ pkgDir })
+  assertNoHostProvidedInstall({ pkgDir, installer })
   const jiti = createHostJiti({ pkgDir })
   const indexModule = await jiti.import(path.join(pkgDir, 'extensions', 'index.ts'))
   const factory = typeof indexModule === 'function' ? indexModule : indexModule.default
@@ -123,6 +185,20 @@ async function checkExtensionsAndBundledEntry({ pkgDir, installer }) {
   ) {
     throw new Error(
       `[${installer}] expected browser + 14 browser_* tools (15 total), got: ${names.join(', ')}`,
+    )
+  }
+
+  const invalidSchemaTools = tools.filter((tool) => {
+    const schema = tool.parameters
+    if (!schema || typeof schema !== 'object') {
+      return true
+    }
+    const kind = schema[Symbol.for('TypeBox.Kind')] ?? schema['~kind']
+    return typeof kind !== 'string' && typeof kind !== 'symbol'
+  })
+  if (invalidSchemaTools.length > 0) {
+    throw new Error(
+      `[${installer}] tool parameters missing TypeBox Kind marker: ${invalidSchemaTools.map((tool) => tool.name).join(', ')}`,
     )
   }
 

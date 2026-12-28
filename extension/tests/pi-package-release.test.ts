@@ -6,7 +6,9 @@ import url from 'node:url'
 import {
   assertSafeOutputDir,
   buildReleaseDependencies,
+  buildReleasePeerDependencies,
   collectBarePackageImports,
+  HOST_PROVIDED_EXTENSION_PACKAGES,
   stagePiPackage,
 } from '../../scripts/build-pi-package-release.mjs'
 
@@ -41,6 +43,10 @@ function createFixtureRepo(): string {
     },
     peerDependencies: {
       typebox: '*',
+      '@earendil-works/pi-coding-agent': '*',
+      '@earendil-works/pi-ai': '*',
+      '@earendil-works/pi-agent-core': '*',
+      '@earendil-works/pi-tui': '*',
     },
     devDependencies: {
       typebox: '^1.3.7',
@@ -170,20 +176,38 @@ describe('buildReleaseDependencies', () => {
     },
   }
 
-  test('replaces playwright-core with vendor tarball, backfills imported devDeps and typebox, keeps optionalDeps', () => {
+  test('replaces playwright-core with vendor tarball, backfills imported devDeps and keeps optionalDeps', () => {
     const { dependencies, optionalDependencies } = buildReleaseDependencies({
       playwriterPkg: basePlaywriterPkg,
       playwrightCoreTarballName: 'xmorse-playwright-core-1.59.11.tgz',
       bareImports: ['hono', 'image-size', 'sharp'],
-      typeboxVersion: '^1.3.7',
     })
     expect(dependencies).toEqual({
       '@xmorse/playwright-core': 'file:./vendor/xmorse-playwright-core-1.59.11.tgz',
       'image-size': '^2.0.2',
       hono: '^4.12.12',
-      typebox: '^1.3.7',
     })
     expect(optionalDependencies).toEqual({ sharp: '^0.34.5' })
+  })
+
+  test('rejects host-provided packages in playwriter dependencies or optionalDependencies', () => {
+    expect(HOST_PROVIDED_EXTENSION_PACKAGES.size).toBe(10)
+    for (const name of HOST_PROVIDED_EXTENSION_PACKAGES) {
+      expect(() =>
+        buildReleaseDependencies({
+          playwriterPkg: { dependencies: { [name]: '^1.0.0' } },
+          playwrightCoreTarballName: 'a.tgz',
+          bareImports: [],
+        }),
+      ).toThrow(/Host-provided/)
+      expect(() =>
+        buildReleaseDependencies({
+          playwriterPkg: { dependencies: {}, optionalDependencies: { [name]: '*' } },
+          playwrightCoreTarballName: 'a.tgz',
+          bareImports: [],
+        }),
+      ).toThrow(/Host-provided/)
+    }
   })
 
   test('rejects workspace versions in dependencies, imported devDependencies or optionalDependencies', () => {
@@ -240,17 +264,29 @@ describe('stagePiPackage', () => {
       },
     })
     expect(pkg.devDependencies).toBeUndefined()
-    expect(pkg.peerDependencies).toBeUndefined()
+    expect(pkg.peerDependencies).toEqual({
+      '@earendil-works/pi-agent-core': '*',
+      '@earendil-works/pi-ai': '*',
+      '@earendil-works/pi-coding-agent': '*',
+      '@earendil-works/pi-tui': '*',
+      typebox: '*',
+    })
+    for (const range of Object.values(pkg.peerDependencies)) {
+      expect(range).toBe('*')
+    }
     expect(pkg.dependencies).toEqual({
       '@xmorse/playwright-core': 'file:./vendor/xmorse-playwright-core-0.0.0-fixture.tgz',
       'image-size': '^2.0.2',
       hono: '^4.12.12',
-      typebox: '^1.3.7',
     })
     expect(pkg.optionalDependencies).toEqual({
       '@playwriter/patchright-core': '^1.61.0-playwriter.1',
       sharp: '^0.34.5',
     })
+    for (const hostName of HOST_PROVIDED_EXTENSION_PACKAGES) {
+      expect(pkg.dependencies).not.toHaveProperty(hostName)
+      expect(pkg.optionalDependencies).not.toHaveProperty(hostName)
+    }
 
     const gitignore = fs.readFileSync(path.join(outDir, '.gitignore'), 'utf8')
     for (const line of ['/node_modules/', '/runtime/node_modules/', '*.log', '!/vendor/', '!/vendor/*.tgz']) {
@@ -416,7 +452,119 @@ describe('stagePiPackage', () => {
       playwrightCoreTarballName: 'a.tgz',
       bareImports: ['fs', 'node:path'],
     })
-    expect(dependencies.typebox).toBe('^1.3.7')
+    expect(dependencies).toEqual({
+      '@xmorse/playwright-core': 'file:./vendor/a.tgz',
+    })
+  })
+
+  test('buildReleasePeerDependencies keeps host peers at "*" and rejects invalid entries', () => {
+    const peers = {
+      typebox: '*',
+      '@earendil-works/pi-ai': '*',
+      '@earendil-works/pi-coding-agent': '*',
+      '@earendil-works/pi-agent-core': '*',
+      '@earendil-works/pi-tui': '*',
+    }
+    const built = buildReleasePeerDependencies({ peerDependencies: peers })
+    expect(Object.keys(built)).toEqual([
+      '@earendil-works/pi-agent-core',
+      '@earendil-works/pi-ai',
+      '@earendil-works/pi-coding-agent',
+      '@earendil-works/pi-tui',
+      'typebox',
+    ])
+    expect(Object.values(built)).toEqual(['*', '*', '*', '*', '*'])
+
+    expect(() =>
+      buildReleasePeerDependencies({ peerDependencies: { ...peers, typebox: '^1.3.7' } }),
+    ).toThrow(/range/)
+    expect(() =>
+      buildReleasePeerDependencies({ peerDependencies: { ...peers, hono: '*' } }),
+    ).toThrow(/HOST_PROVIDED_EXTENSION_PACKAGES/)
+
+    for (const value of [
+      { ...peers, typebox: '^1.3.7' },
+      { ...peers, zod: '*' },
+    ]) {
+      const fixtureRoot = createFixtureRepo()
+      const piPkgPath = path.join(fixtureRoot, 'pi/package.json')
+      const piPkg = JSON.parse(fs.readFileSync(piPkgPath, 'utf8'))
+      piPkg.peerDependencies = value
+      writeJson(piPkgPath, piPkg)
+      const outDir = path.join(fixtureRoot, 'out')
+      expect(() =>
+        stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright }),
+      ).toThrow(/peerDependencies/)
+      expect(fs.existsSync(path.join(outDir, 'package.json'))).toBe(false)
+    }
+  })
+
+  test('rejects host-provided packages in bareImports regardless of devDependencies declaration', () => {
+    for (const name of ['typebox', '@earendil-works/pi-ai']) {
+      for (const playwriterPkg of [
+        { dependencies: {}, devDependencies: { [name]: '^1.3.7' } },
+        { dependencies: {}, devDependencies: {} },
+      ]) {
+        let error: unknown
+        try {
+          buildReleaseDependencies({
+            playwriterPkg,
+            playwrightCoreTarballName: 'a.tgz',
+            bareImports: [name],
+          })
+        } catch (caught) {
+          error = caught
+        }
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toMatch(/host-provided/i)
+        expect((error as Error).message).toContain('peerDependencies')
+        expect((error as Error).message).not.toContain('add it to playwriter dependencies')
+      }
+    }
+  })
+
+  test('stagePiPackage rejects host packages imported by runtime dist even when in devDependencies', () => {
+    for (const declaredInDevDeps of [true, false]) {
+      const fixtureRoot = createFixtureRepo()
+      const playwriterPkgPath = path.join(fixtureRoot, 'playwriter/package.json')
+      const playwriterPkg = JSON.parse(fs.readFileSync(playwriterPkgPath, 'utf8'))
+      if (declaredInDevDeps) {
+        playwriterPkg.devDependencies.typebox = '^1.3.7'
+      }
+      writeJson(playwriterPkgPath, playwriterPkg)
+      fs.writeFileSync(
+        path.join(fixtureRoot, 'playwriter/dist/uses-typebox.js'),
+        "import { Type } from 'typebox';\nexport const n = Type.Number();\n",
+      )
+      const outDir = path.join(fixtureRoot, 'out')
+      let error: unknown
+      try {
+        stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright })
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/host-provided/i)
+      expect((error as Error).message).not.toContain('add it to playwriter dependencies')
+      expect(fs.existsSync(path.join(outDir, 'package.json'))).toBe(false)
+    }
+  })
+
+  test('stagePiPackage rejects host packages in playwriter dependencies or optionalDependencies', () => {
+    for (const field of ['dependencies', 'optionalDependencies']) {
+      const fixtureRoot = createFixtureRepo()
+      const playwriterPkgPath = path.join(fixtureRoot, 'playwriter/package.json')
+      const playwriterPkg = JSON.parse(fs.readFileSync(playwriterPkgPath, 'utf8'))
+      playwriterPkg[field]['@sinclair/typebox'] = '*'
+      writeJson(playwriterPkgPath, playwriterPkg)
+      expect(() =>
+        stagePiPackage({
+          outDir: path.join(fixtureRoot, 'out'),
+          repoRoot: fixtureRoot,
+          packPlaywright: fakePackPlaywright,
+        }),
+      ).toThrow(/Host-provided/)
+    }
   })
 
   test('rejects workspace dependency versions during staging', () => {
