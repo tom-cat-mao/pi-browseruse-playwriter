@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveExtensionEndpoint } from './runtime-endpoint.mjs'
 
 const mode = process.argv.includes('--fork') ? 'fork' : process.argv.includes('--legacy') ? 'legacy' : null
 if (!mode) {
@@ -21,18 +22,27 @@ if (!mode) {
 
 const extensionDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const env = { ...process.env }
-if (mode === 'fork') {
-  env.PLAYWRITER_FORK_DEV_KEY = '1'
-  env.PLAYWRITER_PORT = env.PLAYWRITER_PORT || '19989'
-} else {
-  delete env.PLAYWRITER_FORK_DEV_KEY
-  env.PLAYWRITER_PORT = env.PLAYWRITER_PORT || '19988'
-}
 
 const outDirName = env.PLAYWRITER_EXTENSION_DIST || 'dist'
 if (!/^dist(?:-[a-z0-9]+)*$/.test(outDirName) || /^dist-firefox(?:-|$)/.test(outDirName)) {
   throw new Error('PLAYWRITER_EXTENSION_DIST must be dist or a Chrome dist-<suffix> directory')
 }
+
+const endpoint = resolveExtensionEndpoint({ env, mode })
+if (mode === 'fork') {
+  env.PLAYWRITER_EXTENSION_MODE = 'fork'
+  env.PLAYWRITER_FORK_DEV_KEY = '1'
+  env.PI_BROWSER_HOST = endpoint.host
+  env.PI_BROWSER_PORT = String(endpoint.port)
+  delete env.PLAYWRITER_PORT
+} else {
+  env.PLAYWRITER_EXTENSION_MODE = 'legacy'
+  delete env.PLAYWRITER_FORK_DEV_KEY
+  env.PLAYWRITER_PORT = String(endpoint.port)
+  delete env.PI_BROWSER_HOST
+  delete env.PI_BROWSER_PORT
+}
+
 const outDir = path.join(extensionDir, outDirName)
 fs.rmSync(outDir, { recursive: true, force: true })
 

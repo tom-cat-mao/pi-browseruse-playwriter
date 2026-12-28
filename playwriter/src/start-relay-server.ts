@@ -1,25 +1,9 @@
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { startPlayWriterCDPRelayServer } from './cdp-relay.js'
-import { createFileLogger } from './create-logger.js'
+import { createFileLogger, type Logger } from './create-logger.js'
 import { waitForRelayVersion } from './relay-client.js'
-import { LOG_CDP_FILE_PATH } from './utils.js'
-
-process.title = 'playwriter-ws-server'
-
-const logger = createFileLogger()
-
-process.on('uncaughtException', async (err) => {
-  await logger.error('Uncaught Exception:', err)
-  process.exit(1)
-})
-
-process.on('unhandledRejection', async (reason) => {
-  await logger.error('Unhandled Rejection:', reason)
-  process.exit(1)
-})
-
-process.on('exit', async (code) => {
-  await logger.log(`Process exiting with code: ${code}`)
-})
+import { LOG_CDP_FILE_PATH, relayRequiresToken } from './utils.js'
 
 function resolvePortFromEnv(port: number | undefined): number {
   if (port != null) {
@@ -36,12 +20,19 @@ export async function startServer({
   port,
   host = '127.0.0.1',
   token,
-}: { port?: number; host?: string; token?: string } = {}) {
+  logger: providedLogger,
+}: { port?: number; host?: string; token?: string; logger?: Logger } = {}) {
   // The relay is spawned as a detached process by relay-client, which passes
   // config through the environment instead of argv. Read it back here so a
   // detached start keeps PLAYWRITER_PORT and PLAYWRITER_TOKEN.
   const resolvedPort = resolvePortFromEnv(port)
   const resolvedToken = token || process.env.PLAYWRITER_TOKEN || undefined
+  if (relayRequiresToken({ host, token: resolvedToken })) {
+    throw new Error(
+      `Authentication token is required when binding to non-loopback host ${host}. Set --token or PLAYWRITER_TOKEN.`,
+    )
+  }
+  const logger = providedLogger ?? createFileLogger()
   let server
   try {
     server = await startPlayWriterCDPRelayServer({ port: resolvedPort, host, token: resolvedToken, logger })
@@ -82,4 +73,26 @@ export async function startServer({
 
   return server
 }
-startServer().catch(logger.error)
+function isMainModule(): boolean {
+  const entry = process.argv[1]
+  return Boolean(entry) && path.resolve(entry) === fileURLToPath(import.meta.url)
+}
+
+if (isMainModule()) {
+  process.title = 'playwriter-ws-server'
+  const logger = createFileLogger()
+  process.on('uncaughtException', async (err) => {
+    await logger.error('Uncaught Exception:', err)
+    process.exit(1)
+  })
+  process.on('unhandledRejection', async (reason) => {
+    await logger.error('Unhandled Rejection:', reason)
+    process.exit(1)
+  })
+  process.on('exit', (code) => {
+    void logger.log(`Process exiting with code: ${code}`)
+  })
+  startServer({ logger }).catch((error: unknown) => {
+    void logger.error(error)
+  })
+}

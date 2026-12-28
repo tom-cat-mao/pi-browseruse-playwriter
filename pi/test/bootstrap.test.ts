@@ -139,12 +139,13 @@ describe("ensureRuntime", () => {
     expect(server.requests.length).toBe(before);
   });
 
-  it("refuses to spawn a local daemon when PI_BROWSER_HOST points at a remote host", async () => {
-    // A .invalid TLD fails DNS immediately → probe returns null (unreachable),
-    // and the hostname is not loopback, so the remote guard fires instead of a
-    // launch. (Using a dead IP would time out rather than refuse.)
-    process.env.PI_BROWSER_HOST = "http://runtime.invalid:20389";
-    await expect(bootstrap.ensureRuntime()).rejects.toThrow(/remote host/);
+  it("refuses local auto-launch for non-loopback or https configs without network access", () => {
+    for (const baseUrl of ["http://runtime.invalid:20389", "http://10.0.0.5:21000", "https://127.0.0.1:21000"]) {
+      expect(() => bootstrap.assertCanAutoLaunchRuntime({ config: { baseUrl } }), baseUrl).toThrow(/remote host/);
+    }
+    for (const baseUrl of ["http://127.0.0.1:21000", "http://127.0.0.2:21000", "http://[::1]:21000"]) {
+      expect(() => bootstrap.assertCanAutoLaunchRuntime({ config: { baseUrl } }), baseUrl).not.toThrow();
+    }
   });
 
   it("never auto-launches when PI_BROWSER_AUTOSTART is disabled", async () => {

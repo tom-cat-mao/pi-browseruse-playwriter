@@ -78,6 +78,10 @@ export function isLoopbackHost(host: string): boolean {
   )
 }
 
+export function relayRequiresToken({ host, token }: { host: string; token?: string }): boolean {
+  return !isLoopbackHost(host) && !token
+}
+
 function resolveRuntimeHostAndPort(env: Record<string, string | undefined>): { host: string; port: number } {
   const rawHost = env.PI_BROWSER_HOST?.trim() || '127.0.0.1'
   if (/^https?:\/\//i.test(rawHost)) {

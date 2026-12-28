@@ -1,5 +1,7 @@
 export const BROWSER_PROTOCOL_VERSION = 1
 export const BROWSER_RUNTIME_PORT = 19989
+export const MANAGED_DEFAULT_TIMEOUT_MS = 30_000
+export const MANAGED_MAX_TIMEOUT_MS = 120_000
 
 export type BrowserResourceState = 'ready' | 'disconnected' | 'released' | 'needs-rebind'
 export type BrowserErrorCode =

@@ -277,7 +277,7 @@ describe("extension factory registration", () => {
       total += tool.description.length;
       expect(tool.description.length, tool.name).toBeLessThanOrEqual(520);
     }
-    // 14 fleet descriptions (4265 chars) + the gateway (468) = 4733 chars.
+    // 14 fleet descriptions (4305 chars) + the gateway (468) = 4773 chars.
     expect(total).toBeLessThanOrEqual(4800);
   });
 
@@ -329,11 +329,14 @@ describe("extension factory registration", () => {
     factory(pi as never);
     const descriptionOf = (name: string): string => tools.find((tool) => tool.name === name)!.description;
 
-    for (const name of ["browser_click", "browser_fill"]) {
-      expect(descriptionOf(name), name).toContain("text= on Chrome");
+    for (const name of ["browser_click", "browser_fill", "browser_fill_form"]) {
+      expect(descriptionOf(name), name).toContain("role=button[name=");
       expect(descriptionOf(name), name).toContain("role=");
-      expect(descriptionOf(name), name).toContain("no snapshot");
+      expect(descriptionOf(name), name).toContain("on Chrome and Firefox; text=/internal:label= on Chrome only");
       expect(descriptionOf(name), name).not.toContain("CSS, text=, or role=");
+    }
+    for (const name of ["browser_click", "browser_fill"]) {
+      expect(descriptionOf(name), name).toContain("no snapshot");
     }
     const snapshotGuidelines = tools.find((tool) => tool.name === "browser_snapshot")!.promptGuidelines!.join("\n");
     expect(snapshotGuidelines).toContain("Skip browser_snapshot");

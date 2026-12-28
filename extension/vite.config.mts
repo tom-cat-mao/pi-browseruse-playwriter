@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
+import { resolveExtensionEndpoint } from './scripts/runtime-endpoint.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
@@ -23,12 +24,21 @@ const LEGACY_DEV_EXTENSION_KEY =
 const FORK_DEV_EXTENSION_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAukhlH+0zbP8qOsy2KJSGU9z0PH/ip/TMvmKwDPHM4hBRcN/l5ZwAajHS5eM5dnypsemviVMSmkvIrFk8xbdGp/f06Yzvr+Az/WWA4ICFIQZkLrCR3dyvw4tkYWtYZjpWA/fhqgQxUMSKlImJYOu8BwSUGmGxVoi+zCpt1Tu3Im77PEIJ8lH/TAxtdYdDAVp9mU9f453/rDdZ103W53rPvcTV2WmDIJp2lKGP70bzLnJMLlZXB75e11OT91EaDA1fs4TR1FAj8sGk4iNsh/FaUNGOi9R81csXpsiHvRxNWsq/J9Oq0heNrkCmV3P61M6cbjJW/GNoc7QpgY4gdmAeOwIDAQAB'
 
-const useForkDevKey = process.env.PLAYWRITER_FORK_DEV_KEY === '1' || process.env.PLAYWRITER_FORK_DEV_KEY === 'true'
+const mode =
+  process.env.PLAYWRITER_EXTENSION_MODE === 'legacy'
+    ? 'legacy'
+    : process.env.PLAYWRITER_EXTENSION_MODE === 'fork'
+      ? 'fork'
+      : process.env.PLAYWRITER_FORK_DEV_KEY === '0' || process.env.PLAYWRITER_FORK_DEV_KEY === 'false'
+        ? 'legacy'
+        : 'fork'
+const useForkDevKey = mode === 'fork'
+const endpoint = resolveExtensionEndpoint({ env: process.env, mode })
 
 const defineEnv: Record<string, string> = {
-  // Fork builds always target the managed runtime port, including packaged and
-  // production builds; legacy builds keep the old relay port.
-  'process.env.PLAYWRITER_PORT': JSON.stringify(process.env.PLAYWRITER_PORT || (useForkDevKey ? '19989' : '19988')),
+  'process.env.PLAYWRITER_PORT': JSON.stringify(String(endpoint.port)),
+  __PLAYWRITER_RELAY_HOST__: JSON.stringify(endpoint.urlHost),
+  __PLAYWRITER_RELAY_PORT__: JSON.stringify(endpoint.port),
   __PLAYWRITER_VERSION__: JSON.stringify(playwriterPkg.version),
   __PLAYWRITER_OPEN_WELCOME_PAGE__: JSON.stringify(process.env.PLAYWRITER_OPEN_WELCOME_PAGE !== '0'),
 }

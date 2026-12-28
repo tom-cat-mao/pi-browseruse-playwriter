@@ -16,7 +16,7 @@ Buffer.prototype[util.inspect.custom] = function () {
 }
 import { killPortProcess } from './kill-port.js'
 import { canEmitKittyGraphics, emitKittyImage } from './kitty-graphics.js'
-import { VERSION, LOG_FILE_PATH, LOG_CDP_FILE_PATH, parseRelayHost } from './utils.js'
+import { VERSION, LOG_FILE_PATH, LOG_CDP_FILE_PATH, parseRelayHost, relayRequiresToken } from './utils.js'
 import {
   ensureRelayServer,
   RELAY_PORT,
@@ -49,16 +49,25 @@ cli
       try {
         // Avoid loading playwright-core during generic CLI startup/help. This command
         // is the only path that needs browser discovery and bundled extension launch.
-        const [{ getBrowserLaunchArgs, getDefaultBrowserUserDataDir, startBrowserProcess }, { resolveBrowserExecutablePath, shouldUseHeadlessByDefault }, { getBundledExtensionPath }] = await Promise.all([
+        const [
+          { getBrowserLaunchArgs, getDefaultBrowserUserDataDir, startBrowserProcess },
+          { resolveBrowserExecutablePath, shouldUseHeadlessByDefault },
+          { getBundledExtensionPath },
+          { resolveLegacyBrowserExtensionPath },
+        ] = await Promise.all([
           import('./browser-launch.js'),
           import('./browser-config.js'),
           import('./package-paths.js'),
+          import('./legacy-browser-extension.js'),
         ])
 
         await ensureRelayServer({ logger: console })
 
         const browserPath = resolveBrowserExecutablePath({ browserPath: binaryPath })
-        const extensionPath = getBundledExtensionPath()
+        const extensionPath = resolveLegacyBrowserExtensionPath({
+          bundledExtensionPath: getBundledExtensionPath(),
+          legacyPort: RELAY_PORT,
+        })
         const userDataDir = path.resolve(options.userDataDir || getDefaultBrowserUserDataDir())
         const headless = options.headed ? false : options.headless ? true : shouldUseHeadlessByDefault()
         const args = getBrowserLaunchArgs({
@@ -1630,13 +1639,12 @@ cli
     `Start the relay server on this machine (must be the same host where Chrome is running). Remote clients (Docker, other machines) connect via PLAYWRITER_HOST and PLAYWRITER_TOKEN. Use --host 0.0.0.0 for Docker, LAN, or internet access (requires --token).`,
   )
   .option('--host [host]', z.string().default('0.0.0.0').describe('Host to bind to (use "0.0.0.0" for Docker or remote access)'))
-  .option('--token <token>', 'Authentication token, required when --host is 0.0.0.0 (or use PLAYWRITER_TOKEN env var)')
+  .option('--token <token>', 'Authentication token, required for non-loopback/public hosts (or use PLAYWRITER_TOKEN env var)')
   .option('--replace', 'Kill existing server if running')
   .action(async (options) => {
     const token = options.token || process.env.PLAYWRITER_TOKEN
-    const isPublicHost = options.host === '0.0.0.0' || options.host === '::'
-    if (isPublicHost && !token) {
-      console.error('Error: Authentication token is required when binding to a public host.')
+    if (relayRequiresToken({ host: options.host, token })) {
+      console.error('Error: Authentication token is required when binding to a non-loopback/public host.')
       console.error('Provide --token <token> or set PLAYWRITER_TOKEN environment variable.')
       process.exit(1)
     }

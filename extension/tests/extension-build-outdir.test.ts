@@ -14,10 +14,9 @@ function extensionFixture() {
   fs.mkdirSync(tempRoot, { recursive: true })
   const root = fs.mkdtempSync(path.join(tempRoot, 'extension-outdir-'))
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true })
-  fs.copyFileSync(
-    path.join(realExtensionDir, 'scripts/build-extension.mjs'),
-    path.join(root, 'scripts/build-extension.mjs'),
-  )
+  for (const script of ['build-extension.mjs', 'runtime-endpoint.mjs']) {
+    fs.copyFileSync(path.join(realExtensionDir, 'scripts', script), path.join(root, 'scripts', script))
+  }
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'extension-outdir-fixture', private: true }))
   for (const sourceDir of sourceDirs) {
     fs.mkdirSync(path.join(root, sourceDir), { recursive: true })
@@ -26,13 +25,25 @@ function extensionFixture() {
   return root
 }
 
-function runFixtureBuild({ root, outDirName }: { root: string; outDirName?: string }) {
+function runFixtureBuild({
+  root,
+  outDirName,
+  extraEnv,
+}: {
+  root: string
+  outDirName?: string
+  extraEnv?: Record<string, string>
+}) {
   const env = { ...process.env }
+  delete env.PI_BROWSER_PORT
+  delete env.PI_BROWSER_HOST
+  delete env.PLAYWRITER_PORT
   if (outDirName === undefined) {
     delete env.PLAYWRITER_EXTENSION_DIST
   } else {
     env.PLAYWRITER_EXTENSION_DIST = outDirName
   }
+  Object.assign(env, extraEnv)
   return childProcess.spawnSync(process.execPath, ['scripts/build-extension.mjs', '--fork'], {
     cwd: root,
     encoding: 'utf8',
@@ -110,6 +121,26 @@ describe('extension build output directory', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
       fs.rmSync(target, { recursive: true, force: true })
+    }
+  })
+
+  test('rejects an invalid PI_BROWSER_PORT before deleting an existing output directory', () => {
+    const root = extensionFixture()
+    try {
+      const outDir = path.join(root, 'dist-fixture')
+      fs.mkdirSync(outDir)
+      fs.writeFileSync(path.join(outDir, 'stale-page.html'), 'stale')
+      const result = runFixtureBuild({
+        root,
+        outDirName: 'dist-fixture',
+        extraEnv: { PI_BROWSER_PORT: 'bad' },
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain('PI_BROWSER_PORT')
+      expect(fs.readFileSync(path.join(outDir, 'stale-page.html'), 'utf8')).toBe('stale')
+      expectFixtureSourcesIntact(root)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 

@@ -26,20 +26,46 @@ pnpm --filter mcp-extension build:firefox
 | Chrome | `extension/dist` | `chrome://extensions` → Load unpacked | `eeklahpecooapnailfaebkjjembkjhhg` |
 | Firefox 139+ | `extension/dist-firefox` | `about:debugging#/runtime/this-firefox` → Load Temporary Add-on → `manifest.json` | `pi-browser-use@tom-cat-mao.github.io` |
 
-The default connection is `127.0.0.1:19989`. Firefox accepts `PI_BROWSER_HOST`
-(loopback only) and `PI_BROWSER_PORT` at build time. Its output stays in a
-separate directory and cannot overwrite the Chrome bundle. No token is read
-from the build environment or compiled into the add-on.
+The default connection is `127.0.0.1:19989`. Both the Chrome fork build
+(`pnpm --filter mcp-extension build`) and the Firefox build
+(`pnpm --filter mcp-extension build:firefox`) read loopback `PI_BROWSER_HOST`
+(`127.0.0.0/8` range, `localhost`, or `::1`) and `PI_BROWSER_PORT` (default
+`19989`) at build time. Fork Chrome builds ignore legacy `PLAYWRITER_PORT`.
+Firefox output stays in a separate directory and cannot overwrite the Chrome
+bundle.
+
+The extension runs inside the browser and cannot read Pi's environment
+variables. After changing `PI_BROWSER_HOST` or `PI_BROWSER_PORT` for the
+runtime, rebuild with the same environment variables and reload the unpacked
+extension. GitHub Release ZIP/XPI artifacts always target the default
+`127.0.0.1:19989`.
 
 `pnpm build:firefox` at the repository root additionally copies the Firefox
 bundle into the runtime package. `pnpm package:firefox` validates that bundle
 and creates local unsigned ZIP/XPI files with SHA256 checksums in `dist-release`.
 `pnpm package:extension` produces the Chrome ZIP. These commands do not publish.
 
-Neither Chrome Web Store nor Firefox/AMO publication is available. Firefox
-temporary loading is for development, expires at browser restart, and does not
-replace the signing required for ordinary permanent installation. Do not
-disable signing checks as an installation workaround.
+Chrome is not published on the Chrome Web Store. For Firefox, the AMO unlisted
+signed XPI is signed and published to GitHub Releases by the tag release
+workflow. Local `package:firefox` produces only unsigned development ZIP and
+unsigned XPI files and does not publish them. Firefox temporary loading is for
+development, expires at browser restart, and does not replace the signing
+required for ordinary permanent installation. Do not disable signing checks
+as an installation workaround.
+
+### Runtime token
+
+When the runtime is configured with `PI_BROWSER_TOKEN`, the extension does not
+read that environment variable. Instead, set the string key `piBrowserToken` in
+extension `storage.local`:
+
+- Chrome (in the extension Service Worker DevTools console):
+  `chrome.storage.local.set({ piBrowserToken: '<token>' })`
+- Firefox: `browser.storage.local.set({ piBrowserToken: '<token>' })`
+
+Chrome HTTP requests and the Firefox handshake then send a Bearer token and
+read the latest stored value before each request. Never write `piBrowserToken`
+into source code or published packages.
 
 ## Tutorial pages
 

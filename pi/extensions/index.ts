@@ -114,6 +114,10 @@ const MAX_RENDER_ARG_BYTES = 4_000;
 // when PI_BROWSER_TOOLS=always. Activation lives in memory keyed by sessionId
 // (never a module-global boolean), so sessions cannot activate each other.
 const GATEWAY_TOOL_NAME = "browser";
+// Firefox's direct locator parser only accepts CSS and bare/quoted-name role=;
+// text=, internal:label= and advanced role= options are Chrome-only.
+const STRICT_SELECTOR_NOTE =
+  "CSS or role= like role=button[name=\"Save\"] on Chrome and Firefox; text=/internal:label= on Chrome only";
 /** The exact dormant fleet owned by this package — never a `browser_` prefix match. */
 export const FLEET_TOOL_NAMES = [
   "browser_profiles",
@@ -1777,9 +1781,9 @@ export default function (pi: ExtensionAPI) {
     name: "browser_click",
     label: "Browser Click",
     description:
-      "Click an element in a managed tab. Pass either a snapshot ref (aria-ref=eN or @eN) with the snapshotId it came " +
-      "from, or a strict selector (CSS or role= on Chrome and Firefox, text= on Chrome) which needs no snapshot. Selectors match " +
-      "strictly — zero or multiple matches is an error, never a guess.",
+      "Click an element in a managed tab. Pass a snapshot ref (aria-ref=eN or @eN) with its snapshotId, or a strict selector (" +
+      STRICT_SELECTOR_NOTE +
+      ") with no snapshot. Zero or multiple selector matches is an error, never a guess.",
     promptSnippet: "Click an element by ref or CSS selector",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
@@ -1810,8 +1814,9 @@ export default function (pi: ExtensionAPI) {
     label: "Browser Fill",
     description:
       "Set text into an input/textarea/contenteditable; existing content is replaced. Target by " +
-      "snapshot ref (aria-ref=eN / @eN with its snapshotId) or a strict selector (CSS/role= on Chrome and Firefox, " +
-      "text= on Chrome) matching one element with no snapshot. To append, read the value with browser_evaluate, concatenate and fill that.",
+      "snapshot ref (aria-ref=eN / @eN with its snapshotId) or a strict selector (" +
+      STRICT_SELECTOR_NOTE +
+      ") with no snapshot. To append, read the value with browser_evaluate, concatenate and fill that.",
     promptSnippet: "Fill inputs and rich-text editors",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
@@ -1848,10 +1853,10 @@ export default function (pi: ExtensionAPI) {
     name: "browser_fill_form",
     label: "Browser Fill Form",
     description:
-      `Fill many fields of one form in one deterministic call (needs page.extract; CSS/role= on Chrome and Firefox, ` +
-      `text=/internal:label= on Chrome). Every strict selector is resolved first: zero or multiple matches fills nothing ` +
-      `and reports every failing selector. Then one page.fill per field in order (max ${MAX_FILL_FORM_FIELDS}). No snapshot ` +
-      "refs (aria-ref=eN / @eN). Stops at the first failed fill; outcome=unknown may have partially applied.",
+      `Fill many fields of one form in one deterministic call (needs page.extract; ${STRICT_SELECTOR_NOTE}). ` +
+      `Every strict selector resolves first: zero or multiple matches fills nothing and reports every failing selector. ` +
+      `Then one page.fill per field in order (max ${MAX_FILL_FORM_FIELDS}). No snapshot refs. Stops at the first failed ` +
+      "fill; outcome=unknown may have partially applied.",
     promptSnippet: "Fill many fields of one form in one deterministic batch",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),

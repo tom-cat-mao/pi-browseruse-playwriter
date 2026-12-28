@@ -4,6 +4,7 @@ import url from 'node:url'
 import childProcess from 'node:child_process'
 import { build } from 'vite'
 import { assertFirefoxCsp } from '../../scripts/firefox-csp.mjs'
+import { resolveExtensionEndpoint } from './runtime-endpoint.mjs'
 
 const extensionDir = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..')
 const outDirName = process.env.PI_BROWSER_FIREFOX_DIST || 'dist-firefox'
@@ -11,14 +12,7 @@ if (!/^dist-firefox(?:-[a-z0-9-]+)?$/.test(outDirName)) {
   throw new Error('PI_BROWSER_FIREFOX_DIST must be dist-firefox or a dist-firefox-<suffix> directory')
 }
 const outDir = path.join(extensionDir, outDirName)
-const host = process.env.PI_BROWSER_HOST || '127.0.0.1'
-const port = process.env.PI_BROWSER_PORT || '19989'
-if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) {
-  throw new Error('Firefox builds require a loopback PI_BROWSER_HOST')
-}
-if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-  throw new Error('PI_BROWSER_PORT must be an integer between 1 and 65535')
-}
+const endpoint = resolveExtensionEndpoint({ env: process.env, mode: 'fork' })
 
 const runtimePackage = JSON.parse(fs.readFileSync(path.join(extensionDir, '../playwriter/package.json'), 'utf8'))
 const manifest = JSON.parse(fs.readFileSync(path.join(extensionDir, 'manifest.firefox.json'), 'utf8'))
@@ -43,8 +37,8 @@ for (const entry of ['firefox-background', 'firefox-dom', 'firefox-popup', 'fire
     configFile: false,
     root: extensionDir,
     define: {
-      'process.env.PI_BROWSER_HOST': JSON.stringify(host),
-      'process.env.PI_BROWSER_PORT': JSON.stringify(port),
+      'process.env.PI_BROWSER_HOST': JSON.stringify(endpoint.urlHost),
+      'process.env.PI_BROWSER_PORT': JSON.stringify(String(endpoint.port)),
       __PLAYWRITER_VERSION__: JSON.stringify(runtimePackage.version),
     },
     build: {
@@ -67,7 +61,10 @@ for (const entry of ['firefox-background', 'firefox-dom', 'firefox-popup', 'fire
   })
 }
 fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-fs.writeFileSync(path.join(outDir, 'firefox-build.json'), `${JSON.stringify({ host, port: Number(port) }, null, 2)}\n`)
+fs.writeFileSync(
+  path.join(outDir, 'firefox-build.json'),
+  `${JSON.stringify({ host: endpoint.host, port: endpoint.port }, null, 2)}\n`,
+)
 fs.copyFileSync(path.join(extensionDir, 'src/firefox-popup.html'), path.join(outDir, 'firefox-popup.html'))
 fs.copyFileSync(path.join(extensionDir, 'src/firefox-tutorial.html'), path.join(outDir, 'firefox-tutorial.html'))
 fs.copyFileSync(path.join(extensionDir, 'src/firefox-tutorial.css'), path.join(outDir, 'firefox-tutorial.css'))

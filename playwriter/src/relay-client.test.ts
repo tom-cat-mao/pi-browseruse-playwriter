@@ -331,9 +331,25 @@ describe('ensureManagedRuntime', () => {
     await relay.close()
   })
 
+  it('resolves a host URL port when options.port is omitted', async () => {
+    const relay = await listenHttp((req, res) => {
+      if (req.url === '/browser/v1/capabilities') {
+        sendJson(res, 200, validCapabilities)
+        return
+      }
+      sendJson(res, 200, { version: '1.0.0' })
+    })
+
+    const result = await ensureManagedRuntime({ host: `http://127.0.0.1:${relay.port}` })
+    expect(result).toMatchObject({ started: false, port: relay.port })
+
+    await relay.close()
+  })
+
   it('refuses to start a process for a non-loopback host', async () => {
+    const port = await getFreePort()
     await expect(
-      ensureManagedRuntime({ host: '192.0.2.1', port: 19989 }),
+      ensureManagedRuntime({ host: '192.0.2.1', port, timeoutMs: 200 }),
     ).rejects.toThrow(/non-loopback/)
   }, 30000)
 })

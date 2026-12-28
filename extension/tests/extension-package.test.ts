@@ -125,6 +125,63 @@ describe('extension package local entry points', () => {
     }
   })
 
+  test.each([
+    ['non-default port', { host: '127.0.0.1', port: 20000 }],
+    ['non-default host', { host: '0.0.0.0', port: 19989 }],
+  ])('refuses a Firefox release bundle with %s', (_label, configuration) => {
+    const { root, bundle, manifest } = firefoxPackageFixture()
+    try {
+      copyDeclaredPages({ bundle, manifest })
+      fs.writeFileSync(path.join(bundle, 'firefox-build.json'), JSON.stringify(configuration))
+      expect(() => validateBundle({ bundleDir: bundle, firefox: true })).toThrow(/127\.0\.0\.1:19989/)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  function chromePackageFixture(background: string) {
+    const tempRoot = path.join(repoRoot, 'tmp')
+    fs.mkdirSync(tempRoot, { recursive: true })
+    const root = fs.mkdtempSync(path.join(tempRoot, 'chrome-package-'))
+    const bundle = path.join(root, 'bundle')
+    fs.mkdirSync(bundle, { recursive: true })
+    const viteConfig = fs.readFileSync(path.join(extensionDir, 'vite.config.mts'), 'utf8')
+    const forkKey = viteConfig.match(/FORK_DEV_EXTENSION_KEY =\s*'([^']+)'/)?.[1]
+    if (!forkKey) {
+      throw new Error('Missing FORK_DEV_EXTENSION_KEY in vite.config.mts')
+    }
+    fs.writeFileSync(
+      path.join(bundle, 'manifest.json'),
+      JSON.stringify({ version: '1.0.0', manifest_version: 3, key: forkKey, background: { service_worker: 'background.js' } }),
+    )
+    fs.writeFileSync(path.join(bundle, 'background.js'), background)
+    return { root, bundle }
+  }
+
+  test('checks Chrome release RELAY_HOST and RELAY_PORT declarations and placeholders', () => {
+    const valid = chromePackageFixture('var RELAY_HOST = "127.0.0.1";\nvar RELAY_PORT = 19989;\n')
+    try {
+      expect(validateBundle({ bundleDir: valid.bundle, firefox: false }).files).toContain('background.js')
+      fs.writeFileSync(
+        path.join(valid.bundle, 'background.js'),
+        'const RELAY_HOST = "127.0.0.1";\nconst RELAY_PORT = 20000;\n',
+      )
+      expect(() => validateBundle({ bundleDir: valid.bundle, firefox: false })).toThrow(/port 19989/)
+      fs.writeFileSync(
+        path.join(valid.bundle, 'background.js'),
+        'const RELAY_HOST = "localhost";\nconst RELAY_PORT = 19989;\n',
+      )
+      expect(() => validateBundle({ bundleDir: valid.bundle, firefox: false })).toThrow(/host 127\.0\.0\.1/)
+      fs.writeFileSync(
+        path.join(valid.bundle, 'background.js'),
+        'const RELAY_HOST = "127.0.0.1";\nconst RELAY_PORT = 19989;\n__PLAYWRITER_RELAY_PORT__\n',
+      )
+      expect(() => validateBundle({ bundleDir: valid.bundle, firefox: false })).toThrow(/Unreplaced runtime endpoint/)
+    } finally {
+      fs.rmSync(valid.root, { recursive: true, force: true })
+    }
+  })
+
   test('refuses a bundle whose manifest entry page is not packaged', () => {
     const { root, bundle, manifest } = firefoxPackageFixture()
     try {

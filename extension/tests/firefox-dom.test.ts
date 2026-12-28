@@ -50,10 +50,12 @@ describe('Firefox distribution CSP', () => {
     for (const script of ['package-extension.mjs', 'firefox-csp.mjs']) {
       fs.copyFileSync(path.join(repoRoot, 'scripts', script), path.join(root, 'scripts', script))
     }
-    fs.copyFileSync(
-      path.join(repoRoot, 'extension/scripts/build-firefox.mjs'),
-      path.join(root, 'extension/scripts/build-firefox.mjs'),
-    )
+    for (const script of ['build-firefox.mjs', 'runtime-endpoint.mjs']) {
+      fs.copyFileSync(
+        path.join(repoRoot, 'extension/scripts', script),
+        path.join(root, 'extension/scripts', script),
+      )
+    }
     fs.copyFileSync(path.join(repoRoot, 'playwriter/package.json'), path.join(root, 'playwriter/package.json'))
     fs.copyFileSync(path.join(repoRoot, 'extension/manifest.json'), path.join(root, 'extension/manifest.json'))
     fs.writeFileSync(path.join(root, 'extension/manifest.firefox.json'), JSON.stringify(manifest))

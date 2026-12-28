@@ -138,11 +138,7 @@ async function doEnsureRuntime(): Promise<BrowserCapabilities> {
   }
   // Port is free. Only launch a runtime we own on a loopback address; a remote
   // PI_BROWSER_HOST is someone else's process and must never be spawned here.
-  if (!isLocalRuntime(client.config)) {
-    throw new Error(
-      `no browser runtime reachable at ${client.config.baseUrl}; it points at a remote host, so it must be started there (this extension only launches a local runtime)`,
-    );
-  }
+  assertCanAutoLaunchRuntime({ config: client.config });
   await launchRuntime(client.config);
   const started = await waitForRuntime(client);
   if (generation === startGeneration) capabilities = started;
@@ -205,6 +201,15 @@ export function isLocalRuntimeBaseUrl(baseUrl: string): boolean {
 
 function isLocalRuntime(config: RuntimeClientConfig): boolean {
   return isLocalRuntimeBaseUrl(config.baseUrl);
+}
+
+/** Pure guard: only a loopback http runtime may be auto-launched locally. */
+export function assertCanAutoLaunchRuntime({ config }: { config: RuntimeClientConfig }): void {
+  if (!isLocalRuntime(config)) {
+    throw new Error(
+      `no browser runtime reachable at ${config.baseUrl}; it points at a remote host, so it must be started there (this extension only launches a local runtime)`,
+    );
+  }
 }
 
 /**

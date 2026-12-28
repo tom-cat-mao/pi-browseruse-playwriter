@@ -57,7 +57,7 @@ Required to attach the debugger to tabs on any domain the user chooses to automa
 All extension code (JavaScript, HTML, CSS) is fully bundled within the extension package and statically reviewed.
 
 **WebSocket Connection (localhost only):**
-The extension establishes a WebSocket connection to `ws://localhost:19988` - a local server running on the user's own machine. This connection is used exclusively for **message passing** (sending and receiving JSON data), NOT code execution.
+The extension establishes a WebSocket connection to `ws://127.0.0.1:19989/extension` by default - a local loopback server running on the user's own machine. Connecting to a custom loopback port requires rebuilding the extension with that port configured. This connection is used exclusively for **message passing** (sending and receiving JSON data), NOT code execution.
 
 **What the WebSocket is used for:**
 
@@ -77,7 +77,7 @@ This is functionally similar to Native Messaging but uses WebSockets for cross-p
 
 - No data is collected or transmitted to external servers
 - All browser control happens locally through Chrome DevTools Protocol
-- WebSocket connection is localhost-only (ws://localhost:19988)
+- WebSocket connection is loopback-only by default (`ws://127.0.0.1:19989/extension`); custom loopback ports require a corresponding build
 - Extension operates entirely on the user's machine
 - No analytics, tracking, or telemetry
 

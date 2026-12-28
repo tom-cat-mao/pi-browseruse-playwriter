@@ -246,15 +246,20 @@ function validateBundle({ bundleDir, expectedExtensionId = forkExtensionId, fire
   if (firefox) {
     const configuration = JSON.parse(fs.readFileSync(path.join(bundleDir, 'firefox-build.json'), 'utf8'))
     if (
-      !['127.0.0.1', 'localhost', '::1', '[::1]'].includes(configuration.host) ||
-      !Number.isInteger(configuration.port) || configuration.port < 1 || configuration.port > 65535 ||
+      configuration.host !== '127.0.0.1' ||
+      configuration.port !== 19989 ||
       !background.includes(String(configuration.port)) ||
       /process\.env\.PI_BROWSER_(?:HOST|PORT)/.test(background)
     ) {
-      throw new Error('Firefox package does not contain a compiled, valid loopback runtime configuration')
+      throw new Error('Firefox package must be compiled for the release runtime at 127.0.0.1:19989')
     }
-  } else if (!/\b(?:var|let|const)\s+RELAY_PORT\s*=\s*19989\s*;/.test(background)) {
-    throw new Error('Built extension does not target the managed runtime port 19989')
+  } else {
+    if (!/\b(?:var|let|const)\s+RELAY_PORT\s*=\s*19989\s*;/.test(background)) {
+      throw new Error('Built extension does not target the managed runtime port 19989')
+    }
+    if (!/\b(?:var|let|const)\s+RELAY_HOST\s*=\s*['"]127\.0\.0\.1['"]\s*;/.test(background)) {
+      throw new Error('Built extension does not target the managed runtime host 127.0.0.1')
+    }
   }
   const builtText = files
     .filter((fileName) => {
@@ -264,8 +269,11 @@ function validateBundle({ bundleDir, expectedExtensionId = forkExtensionId, fire
       return fs.readFileSync(path.join(bundleDir, ...fileName.split('/')), 'utf8')
     })
     .join('\n')
-  if ((!firefox && /\b(?:19987|19991)\b/.test(builtText)) || /PLAYWRITER_PORT=|TESTING=1/i.test(builtText)) {
+  if (/PLAYWRITER_PORT=|TESTING=1/i.test(builtText)) {
     throw new Error('Development environment marker found in extension package')
+  }
+  if (!firefox && /__PLAYWRITER_RELAY_|process\.env\.PI_BROWSER_/.test(builtText)) {
+    throw new Error('Unreplaced runtime endpoint placeholder found in extension package')
   }
 
   assertManifestEntriesExist({ files, manifest })
