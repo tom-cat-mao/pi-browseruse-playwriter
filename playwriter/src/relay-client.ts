@@ -10,6 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pc from 'picocolors'
 import { getListeningPidsForPort, killPortProcess } from './kill-port.js'
+import { resolveNodeEntrySpawnSpec, resolveRuntimeScriptSpawnSpec } from './node-entry-launch.js'
 import {
   VERSION,
   sleep,
@@ -473,14 +474,12 @@ async function ensureRelayServerImpl(options: EnsureRelayServerOptions = {}): Pr
     }
   }
 
-  // Detect if we're running from source (.ts) or compiled (.js)
-  // This handles: tsx, vite-node, ts-node, or direct node on compiled output
-  const isRunningFromSource = __filename.endsWith('.ts')
-  const scriptPath = isRunningFromSource
-    ? path.resolve(__dirname, './start-relay-server.ts')
-    : path.resolve(__dirname, './start-relay-server.js')
+  const relayServerSpec = resolveRuntimeScriptSpawnSpec({
+    jsEntryPath: path.resolve(__dirname, './start-relay-server.js'),
+    tsEntryPath: path.resolve(__dirname, './start-relay-server.ts'),
+  })
 
-  const serverProcess = spawn(isRunningFromSource ? 'tsx' : process.execPath, [scriptPath], {
+  const serverProcess = spawn(relayServerSpec.command, relayServerSpec.args, {
     detached: true,
     stdio: 'ignore',
     env: { ...process.env, ...additionalEnv },
@@ -532,14 +531,14 @@ export type EnsureManagedRuntimeResult = {
 function resolveManagedRuntimeEntry(): { command: string; args: string[] } {
   const explicitPath = process.env.PI_BROWSER_RUNTIME_PATH
   if (explicitPath) {
-    return { command: process.execPath, args: [explicitPath] }
+    return resolveNodeEntrySpawnSpec({ entryPath: explicitPath })
   }
   const packageRoot = path.resolve(__dirname, '..')
   const compiledEntry = path.join(packageRoot, 'dist', 'runtime-cli.js')
   if (fs.existsSync(compiledEntry)) {
     return { command: process.execPath, args: [compiledEntry] }
   }
-  return { command: 'tsx', args: [path.join(packageRoot, 'src', 'runtime-cli.ts')] }
+  return resolveNodeEntrySpawnSpec({ entryPath: path.join(packageRoot, 'src', 'runtime-cli.ts') })
 }
 
 const pendingManagedEnsures = new Map<string, Promise<EnsureManagedRuntimeResult>>()
