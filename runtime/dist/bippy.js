@@ -951,7 +951,7 @@ ${e.stack}` : ``;
     return !(!t || !re2.test(t) || ie2.test(t));
   };
 
-  // dist/_bippy-entry-2685-1798443243316.js
+  // dist/_bippy-entry-2812-1798445400042.js
   globalThis.__bippy = {
     getFiberFromHostInstance: Pe,
     getDisplayName: Te,

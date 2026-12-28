@@ -1670,7 +1670,7 @@
     };
   });
 
-  // dist/_readability-entry-2685-1798443243316.js
+  // dist/_readability-entry-2812-1798445400042.js
   var import_readability = __toESM(require_readability(), 1);
   globalThis.__readability = { Readability: import_readability.Readability, isProbablyReaderable: import_readability.isProbablyReaderable };
 })();
