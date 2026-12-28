@@ -1,0 +1,47 @@
+{
+  "name": "@tom-cat/pi-browser-use-extension",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi tools for the user's existing Chrome or Firefox tabs and login sessions through a local managed runtime and browser extension.",
+  "pi": {
+    "extensions": [
+      "extensions/index.ts"
+    ],
+    "skills": [
+      "skills"
+    ]
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.19.6",
+    "@hono/node-ws": "^1.2.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@xmorse/playwright-core": "file:./vendor/xmorse-playwright-core-1.59.11.tgz",
+    "acorn": "^8.15.0",
+    "ajv": "^8.20.0",
+    "async-sema": "^3.1.1",
+    "better-auth": "^1.6.20",
+    "buffer": "^6.0.3",
+    "defuddle": "^0.19.3",
+    "diff": "^8.0.2",
+    "dom-accessibility-api": "^0.7.1",
+    "goke": "^6.14.0",
+    "hono": "^4.12.12",
+    "linkedom": "^0.18.13",
+    "picocolors": "^1.1.1",
+    "posthtml": "^0.16.7",
+    "posthtml-beautify": "^0.7.0",
+    "string-dedent": "^3.0.2",
+    "strip-ansi": "^7.1.2",
+    "turndown": "^7.2.4",
+    "typebox": "^1.3.7",
+    "undici": "^7.28.0",
+    "ws": "^8.18.3",
+    "zod": "^4.3.5",
+    "zustand": "^5.0.8"
+  },
+  "optionalDependencies": {
+    "@playwriter/patchright-core": "^1.61.0-playwriter.1",
+    "sharp": "^0.34.5"
+  }
+}
