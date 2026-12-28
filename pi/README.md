@@ -111,6 +111,7 @@ The Pi package reads these from the environment (a manual runtime honors the sam
 | `PI_BROWSER_DATA_DIR` | runtime data dir (logs, `artifacts/`) | `~/.pi-browser-use` |
 | `PI_BROWSER_RUNTIME_PATH` | runtime CLI entry to launch (`.ts` via `tsx`, otherwise `node`) | packaged `pi-browser-runtime` bin |
 | `PI_BROWSER_TOOLS` | set to `always` to turn dormancy off and keep every `browser_*` tool resident | unset (dormant until the gateway is called) |
+| `PI_BROWSER_AUTOSTART` | set to `false` (or `0`/`off`/`no`) to forbid local auto-launch; an unreachable runtime then errors instead of spawning | enabled |
 
 A `PI_BROWSER_HOST` outside loopback is a remote runtime — no local daemon is spawned, and `npx playwriter` is never used.
 

@@ -147,6 +147,20 @@ describe("ensureRuntime", () => {
     await expect(bootstrap.ensureRuntime()).rejects.toThrow(/remote host/);
   });
 
+  it("never auto-launches when PI_BROWSER_AUTOSTART is disabled", async () => {
+    const closed = await startResettingServer();
+    await closed.close();
+    process.env.PI_BROWSER_HOST = closed.baseUrl;
+    process.env.PI_BROWSER_AUTOSTART = "false";
+    await expect(bootstrap.ensureRuntime()).rejects.toThrow(/auto-launch is disabled/);
+    expect(bootstrap.boundCapabilities()).toBeNull();
+
+    expect(bootstrap.browserAutoStartEnabled({ PI_BROWSER_AUTOSTART: "0" })).toBe(false);
+    expect(bootstrap.browserAutoStartEnabled({ PI_BROWSER_AUTOSTART: "off" })).toBe(false);
+    expect(bootstrap.browserAutoStartEnabled({})).toBe(true);
+    expect(bootstrap.browserAutoStartEnabled({ PI_BROWSER_AUTOSTART: "true" })).toBe(true);
+  });
+
   it("shares one in-flight probe across reset() and drops the stale generation's cache write", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

@@ -34,6 +34,12 @@ let generation = 0;
 export const CAPABILITIES_PROBE_TIMEOUT_MS = 3000;
 export const DEFAULT_RUNTIME_START_TIMEOUT_MS = 8000;
 
+/** Allow local runtime auto-launch unless PI_BROWSER_AUTOSTART is explicitly off. */
+export function browserAutoStartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.PI_BROWSER_AUTOSTART ?? "").trim().toLowerCase();
+  return raw !== "false" && raw !== "0" && raw !== "off" && raw !== "no";
+}
+
 export function getClient(): BrowserRuntimeClient {
   if (!clientRef) clientRef = new BrowserRuntimeClient(resolveRuntimeConfig());
   return clientRef;
@@ -271,6 +277,11 @@ function resolvePackagedRuntimeBin(): string | null {
 
 /** Spawn the runtime detached so it outlives this tool call; never blocks on it. */
 async function launchRuntime(config: RuntimeClientConfig): Promise<void> {
+  if (!browserAutoStartEnabled()) {
+    throw new Error(
+      `no browser runtime reachable at ${config.baseUrl} and runtime auto-launch is disabled (PI_BROWSER_AUTOSTART); start pi-browser-runtime manually`,
+    );
+  }
   const entry = resolveRuntimeEntry();
   try {
     const child = child_process.spawn(entry.command, entry.args, {
