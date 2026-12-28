@@ -2,30 +2,32 @@ import childProcess from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import url from 'node:url'
-import type {
-  BrowserErrorCode,
-  BrowserPageOperation,
-  BrowserRequest,
-  BrowserResponse,
-  BrowserTab,
-  ManagedCancelReason,
-  ManagedExecution,
-  ManagedExecutorPoolContract,
-  ManagedExecutorPoolOptions,
+import {
+  MANAGED_MAX_TIMEOUT_MS,
+  type BrowserErrorCode,
+  type BrowserPageOperation,
+  type BrowserRequest,
+  type BrowserResponse,
+  type BrowserTab,
+  type ManagedCancelReason,
+  type ManagedExecution,
+  type ManagedExecutorPoolContract,
+  type ManagedExecutorPoolOptions,
 } from './browser-protocol.js'
 import {
   encodeManagedWorkerMessage,
   errorMessage,
+  MAX_MANAGED_WORKER_MESSAGE_BYTES,
   parseManagedWorkerMessage,
   splitManagedWorkerLines,
   type ManagedExecutorWorkerMessage,
 } from './managed-executor-protocol.js'
 
 const DEFAULT_EXECUTION_TIMEOUT_MS = 30_000
-const MAX_EXECUTION_TIMEOUT_MS = 120_000
+const MAX_EXECUTION_TIMEOUT_MS = MANAGED_MAX_TIMEOUT_MS
 const WORKER_FORCE_KILL_DELAY_MS = 250
 const WORKER_STARTUP_TIMEOUT_MS = 5_000
-const MAX_WORKER_BUFFER_BYTES = 8 * 1024 * 1024
+const MAX_WORKER_BUFFER_BYTES = MAX_MANAGED_WORKER_MESSAGE_BYTES
 
 type ManagedWorkerProcess = ReturnType<typeof childProcess.spawn>
 
@@ -867,19 +869,34 @@ function validateExecution(
       }),
     }
   }
-  const timeoutMs = execution.request.timeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_EXECUTION_TIMEOUT_MS) {
+  const timeoutValidation = validateManagedExecutionTimeout({ timeoutMs: execution.request.timeoutMs })
+  if (!timeoutValidation.ok) {
     return {
       ok: false,
       response: errorResponse({
         requestId: execution.request.requestId,
         code: 'invalid-request',
-        message: `timeoutMs must be an integer between 1 and ${MAX_EXECUTION_TIMEOUT_MS}`,
+        message: timeoutValidation.message,
         outcome: 'not-started',
       }),
     }
   }
-  return { ok: true, value: { timeoutMs, operation } }
+  return { ok: true, value: { timeoutMs: timeoutValidation.timeoutMs, operation } }
+}
+
+export function validateManagedExecutionTimeout({
+  timeoutMs: requestedTimeoutMs,
+}: {
+  timeoutMs?: number
+}): { ok: true; timeoutMs: number } | { ok: false; message: string } {
+  const timeoutMs = requestedTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MANAGED_MAX_TIMEOUT_MS) {
+    return {
+      ok: false,
+      message: `timeoutMs must be an integer between 1 and ${MANAGED_MAX_TIMEOUT_MS}`,
+    }
+  }
+  return { ok: true, timeoutMs }
 }
 
 function isBrowserPageOperation(operation: BrowserRequest['operation']): operation is BrowserPageOperation {

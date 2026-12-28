@@ -4,6 +4,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { Stream } from 'node:stream'
 import path from 'node:path'
 import url from 'node:url'
+import { resolveRuntimeScriptSpawnSpec } from './node-entry-launch.js'
 
 const __filename = url.fileURLToPath(import.meta.url)
 
@@ -11,6 +12,15 @@ export interface CreateTransportOptions {
   clientName?: string
   port?: number
   args?: string[]
+}
+
+export function getMcpTransportLaunchSpec(args: string[] = []): { command: string; args: string[] } {
+  const currentDirectory = path.dirname(__filename)
+  return resolveRuntimeScriptSpawnSpec({
+    jsEntryPath: path.resolve(currentDirectory, '../dist/cli.js'),
+    tsEntryPath: path.resolve(currentDirectory, './cli.ts'),
+    extraArgs: args,
+  })
 }
 
 export async function createTransport({ args = [], port }: { args?: string[]; port?: number } = {}): Promise<{
@@ -26,9 +36,10 @@ export async function createTransport({ args = [], port }: { args?: string[]; po
   if (port) {
     env.PLAYWRITER_PORT = String(port)
   }
+  const spec = getMcpTransportLaunchSpec(args)
   const transport = new StdioClientTransport({
-    command: 'pnpm',
-    args: ['vite-node', path.join(path.dirname(__filename), 'cli.ts'), ...args],
+    command: spec.command,
+    args: spec.args,
     cwd: path.join(path.dirname(__filename), '..'),
     stderr: 'pipe',
     env,

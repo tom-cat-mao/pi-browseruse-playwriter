@@ -5,10 +5,11 @@
  * WITHOUT ever spawning a real runtime or Chrome. Launch is verified only via
  * resolveRuntimeEntry (pure) and the remote guard.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as bootstrap from "../extensions/bootstrap.ts";
 import { BrowserRuntimeClient } from "../extensions/runtime-client.ts";
-import { startTestServer, validCapabilities, type TestServer } from "./test-server.ts";
+import { startResettingServer, startTestServer, validCapabilities, type TestServer } from "./test-server.ts";
 
 let server: TestServer;
 const savedEnv = { ...process.env };
@@ -46,10 +47,14 @@ describe("probeCapabilities", () => {
     server.setHandler(() => ({ json: validCapabilities }));
     await expect(bootstrap.probeCapabilities(clientFor(server))).resolves.toEqual(validCapabilities);
   });
-  it("returns null only when the port is genuinely free (connection refused)", async () => {
-    const dead = new BrowserRuntimeClient({ baseUrl: "http://127.0.0.1:1" });
+  it("returns null when the port is genuinely closed", async () => {
+    const closed = await startResettingServer();
+    await closed.close();
+    const port = Number(new URL(closed.baseUrl).port);
+    const dead = new BrowserRuntimeClient({ baseUrl: `http://127.0.0.1:${port}` });
     await expect(bootstrap.probeCapabilities(dead)).resolves.toBeNull();
   });
+
   it("treats a 401 as a hard error (never replace a token-protected process)", async () => {
     server.setHandler(() => ({ status: 401, json: {} }));
     await expect(bootstrap.probeCapabilities(clientFor(server))).rejects.toThrow(/rejected auth/);
@@ -60,10 +65,42 @@ describe("probeCapabilities", () => {
   });
 });
 
+describe("local runtime detection and launch env", () => {
+  it("treats IPv4 loopback range as local, but not 127.* DNS names or https URLs", () => {
+    expect(bootstrap.isLocalRuntimeBaseUrl("http://127.0.0.1:19989")).toBe(true);
+    expect(bootstrap.isLocalRuntimeBaseUrl("http://127.0.0.2:21000")).toBe(true);
+    expect(bootstrap.isLocalRuntimeBaseUrl("http://localhost:21000")).toBe(true);
+    expect(bootstrap.isLocalRuntimeBaseUrl("http://[::1]:21000")).toBe(true);
+    expect(bootstrap.isLocalRuntimeBaseUrl("http://127.evil.com:21000")).toBe(false);
+    expect(bootstrap.isLocalRuntimeBaseUrl("https://127.0.0.1:21000")).toBe(false);
+    expect(bootstrap.isLocalRuntimeBaseUrl("http://10.0.0.5:21000")).toBe(false);
+  });
+
+  it("passes the exact bare bind host and URL port to a spawned local runtime", () => {
+    const env = bootstrap.resolveRuntimeLaunchEnv({
+      baseUrl: "http://127.0.0.1:21000",
+      env: {
+        PATH: "/usr/bin",
+        PI_BROWSER_HOST: "http://127.0.0.1:21000",
+      },
+    });
+    expect(env.PATH).toBe("/usr/bin");
+    expect(env.PI_BROWSER_HOST).toBe("127.0.0.1");
+    expect(env.PI_BROWSER_PORT).toBe("21000");
+
+    const ipv6 = bootstrap.resolveRuntimeLaunchEnv({ baseUrl: "http://[::1]:21001", env: {} });
+    expect(ipv6.PI_BROWSER_HOST).toBe("::1");
+    expect(ipv6.PI_BROWSER_PORT).toBe("21001");
+  });
+});
+
 describe("resolveRuntimeEntry", () => {
-  it("runs a .ts PI_BROWSER_RUNTIME_PATH through tsx", () => {
+  it("runs a .ts PI_BROWSER_RUNTIME_PATH through a resolved tsx CLI entry, not PATH", () => {
     const entry = bootstrap.resolveRuntimeEntry({ PI_BROWSER_RUNTIME_PATH: "/abs/runtime-cli.ts" });
-    expect(entry).toEqual({ command: "tsx", args: ["/abs/runtime-cli.ts"] });
+    expect(entry.command).toBe(process.execPath);
+    expect(entry.args[1]).toBe("/abs/runtime-cli.ts");
+    expect(entry.args[0]).toMatch(/cli\.mjs$/);
+    expect(fs.existsSync(entry.args[0])).toBe(true);
   });
   it("runs a .js PI_BROWSER_RUNTIME_PATH through node", () => {
     const entry = bootstrap.resolveRuntimeEntry({ PI_BROWSER_RUNTIME_PATH: "/abs/runtime-cli.js" });
@@ -102,12 +139,57 @@ describe("ensureRuntime", () => {
     expect(server.requests.length).toBe(before);
   });
 
-  it("refuses to spawn a local daemon when PI_BROWSER_HOST points at a remote host", async () => {
-    // A .invalid TLD fails DNS immediately → probe returns null (unreachable),
-    // and the hostname is not loopback, so the remote guard fires instead of a
-    // launch. (Using a dead IP would time out rather than refuse.)
-    process.env.PI_BROWSER_HOST = "http://runtime.invalid:19989";
-    await expect(bootstrap.ensureRuntime()).rejects.toThrow(/remote host/);
+  it("refuses local auto-launch for non-loopback or https configs without network access", () => {
+    for (const baseUrl of ["http://runtime.invalid:20389", "http://10.0.0.5:21000", "https://127.0.0.1:21000"]) {
+      expect(() => bootstrap.assertCanAutoLaunchRuntime({ config: { baseUrl } }), baseUrl).toThrow(/remote host/);
+    }
+    for (const baseUrl of ["http://127.0.0.1:21000", "http://127.0.0.2:21000", "http://[::1]:21000"]) {
+      expect(() => bootstrap.assertCanAutoLaunchRuntime({ config: { baseUrl } }), baseUrl).not.toThrow();
+    }
+  });
+
+  it("never auto-launches when PI_BROWSER_AUTOSTART is disabled", async () => {
+    const closed = await startResettingServer();
+    await closed.close();
+    process.env.PI_BROWSER_HOST = closed.baseUrl;
+    process.env.PI_BROWSER_AUTOSTART = "false";
+    await expect(bootstrap.ensureRuntime()).rejects.toThrow(/auto-launch is disabled/);
+    expect(bootstrap.boundCapabilities()).toBeNull();
+
+    expect(bootstrap.browserAutoStartEnabled({ PI_BROWSER_AUTOSTART: "0" })).toBe(false);
+    expect(bootstrap.browserAutoStartEnabled({ PI_BROWSER_AUTOSTART: "off" })).toBe(false);
+    expect(bootstrap.browserAutoStartEnabled({})).toBe(true);
+    expect(bootstrap.browserAutoStartEnabled({ PI_BROWSER_AUTOSTART: "true" })).toBe(true);
+  });
+
+  it("shares one in-flight probe across reset() and drops the stale generation's cache write", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.setHandler(async (req) => {
+      if (req.url.endsWith("/capabilities")) {
+        await gate;
+        return { json: validCapabilities };
+      }
+      return { json: { ok: true } };
+    });
+    process.env.PI_BROWSER_HOST = server.baseUrl;
+
+    const first = bootstrap.ensureRuntime();
+    await vi.waitFor(() => expect(server.requests.length).toBe(1));
+    bootstrap.reset();
+    const second = bootstrap.ensureRuntime();
+    expect(server.requests.filter((r) => r.url.endsWith("/capabilities"))).toHaveLength(1);
+
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([validCapabilities, validCapabilities]);
+    // Generation changed while the probe was in flight: do not repopulate the reset cache.
+    expect(bootstrap.boundCapabilities()).toBeNull();
+
+    await bootstrap.ensureRuntime();
+    expect(bootstrap.boundCapabilities()).toEqual(validCapabilities);
+    expect(server.requests.filter((r) => r.url.endsWith("/capabilities"))).toHaveLength(2);
   });
 
   it("lets a caller bail when its signal aborts during launch, without settling from its own abort", async () => {

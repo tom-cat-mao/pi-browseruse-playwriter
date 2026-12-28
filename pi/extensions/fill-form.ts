@@ -107,7 +107,7 @@ export function validateFillFormFields({ fields }: { fields: FillFormField[] }):
       ok: false,
       problem:
         `snapshot refs are not supported (${refs.join(", ")}): every fill invalidates the latest snapshot, so a ref would be dead for every field after the first. ` +
-        "Pass a strict plain selector (CSS, text=, role=, internal:label=) per field, or use browser_fill for a single ref.",
+        "Pass a strict plain selector (CSS/role= on Chrome and Firefox, text=/internal:label= on Chrome) per field, or use browser_fill for a single ref.",
     };
   }
   if (empty.length > 0) {
@@ -131,6 +131,7 @@ async function callOperation({
   signal,
   requestId,
   operation,
+  timeoutMs,
 }: {
   client: BrowserRuntimeClient;
   sessionId: string;
@@ -138,6 +139,7 @@ async function callOperation({
   signal: AbortSignal | undefined;
   requestId: string;
   operation: BrowserOperation;
+  timeoutMs?: number;
 }): Promise<BrowserResultData> {
   try {
     return await client.request({
@@ -145,6 +147,7 @@ async function callOperation({
       sessionId,
       operation,
       ...(cwd ? { cwd } : {}),
+      ...(timeoutMs !== undefined ? { timeoutMs: Math.max(1, Math.floor(timeoutMs)) } : {}),
       ...(signal ? { signal } : {}),
     });
   } catch (e) {
@@ -315,10 +318,12 @@ export async function fillForm(options: {
     index,
     phase,
     operation,
+    timeoutMs,
   }: {
     index: number;
     phase: "resolve" | "fill";
     operation: BrowserOperation;
+    timeoutMs?: number;
   }): Promise<BrowserResultData> => {
     return callOperation({
       client,
@@ -327,6 +332,7 @@ export async function fillForm(options: {
       signal,
       requestId: `${toolCallId}:fill-form:${phase}:${index + 1}`,
       operation,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
   };
 
@@ -348,10 +354,12 @@ export async function fillForm(options: {
       break;
     }
     try {
+      const remainingBudgetMs = resolveBudgetMs - (Date.now() - resolveStartedAt);
       const data = await call({
         index,
         phase: "resolve",
         operation: { kind: "page.extract", tabId, format: "html", selector: field.selector },
+        timeoutMs: Math.max(1, remainingBudgetMs),
       });
       if (!pageInfo && isRecord(data.pageInfo)) pageInfo = data.pageInfo;
     } catch (e) {
@@ -361,8 +369,12 @@ export async function fillForm(options: {
       // no page.extract), and nothing has been filled yet — fail the call with
       // the real cause instead of blaming every field.
       if (isTransportFailure(e) || (e instanceof RuntimeRequestError && e.code === "unsupported-capability")) {
+        const hint =
+          e instanceof RuntimeRequestError && e.code === "unsupported-capability"
+            ? " (this profile does not advertise page.extract, which browser_fill_form needs to preflight selectors; update the browser extension or use browser_fill per field)"
+            : "";
         throw new Error(
-          `browser_fill_form filled nothing: resolving field ${index + 1} ("${preview(field.selector, 60)}") failed — ${describeFailure(e)}`,
+          `browser_fill_form filled nothing: resolving field ${index + 1} ("${preview(field.selector, 60)}") failed — ${describeFailure(e)}${hint}`,
           { cause: e },
         );
       }

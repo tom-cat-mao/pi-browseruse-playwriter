@@ -14,7 +14,9 @@ The `browser_*` fleet is dormant by default: the model sees one always-resident 
 gateway tool and calls it first to activate the rest. `PI_BROWSER_TOOLS=always` in the
 environment keeps every tool resident instead. Dormancy needs pi ≥ 0.87, whose
 `before_agent_start` event carries the request's `selectedTools`; an older pi simply
-keeps the fleet resident — no error.
+keeps the fleet resident — no error. Filtering targets only the 14 tool names registered
+by this package (never a `browser_` prefix match), never reopens a tool the user closed,
+and `session_shutdown` never clears the runtime cache shared with other sessions.
 
 ## Install
 
@@ -28,7 +30,7 @@ pi install ./pi
 
 The browser extension is a separate install — it holds the browser connection. See the
 repository [README](../README.md#install-the-chrome-extension) for the Chrome ZIP path
-and the [Firefox development build](../README.md#load-the-firefox-development-extension);
+and the [Firefox / Zen add-on](../README.md#install-the-firefox--zen-add-on);
 a ZIP installs neither the Pi package nor the runtime.
 
 Once installed, the package registers:
@@ -92,9 +94,10 @@ silent `.first()`.
   asset mode) is refused before anything is sent or downloaded.
 - **Refs cannot drift.** A ref-based `click`/`fill` must carry the `snapshotId` it came
   from; stale refs fail, and any `evaluate`/`execute` invalidates the latest snapshot.
-- **Artifacts stay in one place.** The runtime writes exported pages, images and
-  screenshots, confined to its artifacts directory (`~/.pi-browser-use/artifacts` by
-  default, `$PI_BROWSER_DATA_DIR/artifacts`): escaping paths are refused.
+- **Artifacts vs screenshot paths.** `browser_extract` exports and saved images are
+  confined to `$PI_BROWSER_DATA_DIR/artifacts` (`~/.pi-browser-use/artifacts` by
+  default): escaping paths are refused. `browser_screenshot`'s `path` accepts any
+  writable absolute filesystem path and is not confined to the artifacts directory.
 - **Ownership is explicit.** Attach adopts one tab, never the rest of its native group;
   `release` is a tombstone, so a reconnect cannot pull back a tab the user took away;
   nothing is replayed — an interrupted mutation returns `outcome: "unknown"`.
@@ -105,14 +108,18 @@ The Pi package reads these from the environment (a manual runtime honors the sam
 
 | Env | Meaning | Default |
 |---|---|---|
-| `PI_BROWSER_HOST` | runtime host (bare host or full `http(s)://…`) | `127.0.0.1` |
-| `PI_BROWSER_PORT` | runtime port | `19989` |
-| `PI_BROWSER_TOKEN` | bearer token, if the runtime requires auth | none |
-| `PI_BROWSER_DATA_DIR` | runtime data dir (logs, `artifacts/`) | `~/.pi-browser-use` |
-| `PI_BROWSER_RUNTIME_PATH` | runtime CLI entry to launch (`.ts` via `tsx`, otherwise `node`) | packaged `pi-browser-runtime` bin |
+| `PI_BROWSER_HOST` | bare host or full URL: a loopback bare host (`127.0.0.0/8`, `localhost`, `::1`) or `http://` loopback URL auto-launches locally; a URL's port wins over the default, and `https://` or non-loopback hosts are treated as external runtimes and never auto-launched | `127.0.0.1` |
+| `PI_BROWSER_PORT` | runtime port; rejected with an error if it conflicts with a port in a `PI_BROWSER_HOST` URL | `19989` |
+| `PI_BROWSER_TOKEN` | bearer token sent by the Pi HTTP client; the extension pairs via the `piBrowserToken` key in extension `storage.local` (extensions do not read environment variables) | none |
+| `PI_BROWSER_DATA_DIR` | runtime data dir (logs, `artifacts/`, `recordings/` and `cloud-sessions.json`) | `~/.pi-browser-use` |
+| `PI_BROWSER_RUNTIME_PATH` | runtime CLI entry to launch (`.ts` via resolved `tsx/cli` under `node`, not PATH `tsx`; otherwise `node`) | packaged `pi-browser-runtime` bin |
 | `PI_BROWSER_TOOLS` | set to `always` to turn dormancy off and keep every `browser_*` tool resident | unset (dormant until the gateway is called) |
+| `PI_BROWSER_AUTOSTART` | set to `false` (or `0`/`off`/`no`) to forbid local auto-launch; an unreachable runtime then errors instead of spawning | enabled |
 
-A `PI_BROWSER_HOST` outside loopback is a remote runtime — no local daemon is spawned, and `npx playwriter` is never used.
+A `PI_BROWSER_HOST` outside loopback (or using `https://`) is a remote runtime — no local daemon is spawned, and `npx playwriter` is never used.
+The managed runtime writes its logs, `artifacts/`, recordings (`recordings/`) and
+cloud-session recovery file (`cloud-sessions.json`) under `dataDir`, never into legacy
+`~/.playwriter`.
 
 ## Development
 

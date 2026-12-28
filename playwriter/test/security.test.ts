@@ -1,45 +1,44 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { startPlayWriterCDPRelayServer } from '../src/cdp-relay.js'
+import { startPlayWriterCDPRelayServer, type RelayServer } from '../src/cdp-relay.js'
+import type { CdpLogger } from '../src/cdp-log.js'
 import { WebSocket } from 'ws'
-import { createFileLogger } from '../src/create-logger.js'
-import { killPortProcess } from '../src/kill-port.js'
 import { createMCPClient } from '../src/mcp-client.js'
 
-const TEST_PORT = 19999
-
-async function killProcessOnPort(port: number): Promise<void> {
-  try {
-    await killPortProcess({ port })
-  } catch (err) {
-    // Ignore if no process is running
-  }
+const nullCdpLogger: CdpLogger = {
+  log() {},
+  async flush() {},
+  logFilePath: '',
 }
 
 describe('Security Tests', () => {
-  let server: any = null
+  let server: RelayServer | null = null
+  let port = 0
+
+  async function startRelay(options: { token?: string } = {}): Promise<void> {
+    server = await startPlayWriterCDPRelayServer({
+      port: 0,
+      ...(options.token ? { token: options.token } : {}),
+      cdpLogger: nullCdpLogger,
+      cloudSessionsFilePath: false,
+    })
+    port = server.port
+  }
 
   afterEach(async () => {
     if (server) {
-      server.close()
+      await server.close()
       server = null
     }
-    await killProcessOnPort(TEST_PORT)
+    port = 0
   })
 
   it('should enforce token authentication for /cdp endpoint', async () => {
     const token = 'secret-token'
-    const logger = createFileLogger()
+    await startRelay({ token })
 
-    server = await startPlayWriterCDPRelayServer({
-      port: TEST_PORT,
-      token,
-      logger,
-    })
-
-    // Helper to try connecting
     const tryConnect = (tokenParam?: string) => {
       return new Promise<void>((resolve, reject) => {
-        const url = `ws://127.0.0.1:${TEST_PORT}/cdp${tokenParam ? `?token=${tokenParam}` : ''}`
+        const url = `ws://127.0.0.1:${port}/cdp${tokenParam ? `?token=${tokenParam}` : ''}`
         const ws = new WebSocket(url)
 
         ws.on('open', () => {
@@ -58,37 +57,28 @@ describe('Security Tests', () => {
       })
     }
 
-    // 1. No token -> Should fail
     await expect(tryConnect()).rejects.toThrow(/Unexpected response: (400|401|403)/)
-
-    // 2. Wrong token -> Should fail
     await expect(tryConnect('wrong-token')).rejects.toThrow(/Unexpected response: (400|401|403)/)
-
-    // 3. Correct token -> Should succeed
     await expect(tryConnect(token)).resolves.not.toThrow()
   })
 
   it('starts the MCP against a token-protected remote relay', async () => {
     const token = 'secret-token'
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, token })
+    await startRelay({ token })
 
     const mcp = await createMCPClient({
-      args: ['--host', `http://0.0.0.0:${TEST_PORT}`, '--token', token],
+      args: ['--host', `http://127.0.0.1:${port}`, '--token', token],
     })
 
     await mcp.cleanup()
   })
 
   it('should enforce localhost restrictions for /extension endpoint', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({
-      port: TEST_PORT,
-      logger,
-    })
+    await startRelay()
 
     const tryConnectExtension = (origin?: string) => {
       return new Promise<void>((resolve, reject) => {
-        const url = `ws://127.0.0.1:${TEST_PORT}/extension`
+        const url = `ws://127.0.0.1:${port}/extension`
         const options = origin ? { headers: { Origin: origin } } : {}
         const ws = new WebSocket(url, options)
 
@@ -108,15 +98,8 @@ describe('Security Tests', () => {
       })
     }
 
-    // 1. Valid chrome-extension origin -> Should succeed
-    // Use a valid extension ID from ALLOWED_EXTENSION_IDS in cdp-relay.ts
     await expect(tryConnectExtension('chrome-extension://jfeammnjpkecdekppnclgkkffahnhfhe')).resolves.not.toThrow()
-
-    // 2. Invalid origin (e.g., http://evil.com) -> Should fail
     await expect(tryConnectExtension('http://evil.com')).rejects.toThrow(/Unexpected response: (400|401|403)/)
-
-    // 3. No origin -> Should likely fail if strict checking is enabled, but typically extension connection requires specific origin handling.
-    // Based on implementation, usually it checks if it starts with chrome-extension://
     await expect(tryConnectExtension()).rejects.toThrow(/Unexpected response: (400|401|403)/)
   })
 
@@ -137,7 +120,7 @@ describe('Security Tests', () => {
     method?: string
     headers?: Record<string, string>
   }) => {
-    return fetch(`http://127.0.0.1:${TEST_PORT}${path}`, {
+    return fetch(`http://127.0.0.1:${port}${path}`, {
       method,
       headers,
       body: method === 'POST' ? JSON.stringify({ sessionId: '1', code: 'true' }) : undefined,
@@ -145,17 +128,14 @@ describe('Security Tests', () => {
   }
 
   it('should block cross-origin browser requests to /cli/* via Sec-Fetch-Site', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
-    // cross-site browser request → 403
     const crossSite = await httpRequest({
       path: '/cli/execute',
       headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' },
     })
     expect(crossSite.status).toBe(403)
 
-    // same-site but not same-origin → 403
     const sameSite = await httpRequest({
       path: '/cli/execute',
       headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-site' },
@@ -164,8 +144,7 @@ describe('Security Tests', () => {
   })
 
   it('should block cross-origin browser requests to /recording/* via Sec-Fetch-Site', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
     const res = await httpRequest({
       path: '/recording/status',
@@ -176,24 +155,20 @@ describe('Security Tests', () => {
   })
 
   it('should block POST with non-JSON Content-Type (text/plain bypass)', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
-    // text/plain is the classic CORS preflight bypass
     const textPlain = await httpRequest({
       path: '/cli/execute',
       headers: { 'Content-Type': 'text/plain' },
     })
     expect(textPlain.status).toBe(415)
 
-    // form-urlencoded is another simple request type
     const formData = await httpRequest({
       path: '/cli/execute',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     })
     expect(formData.status).toBe(415)
 
-    // missing Content-Type entirely
     const noContentType = await httpRequest({
       path: '/cli/execute',
       headers: {},
@@ -202,37 +177,29 @@ describe('Security Tests', () => {
   })
 
   it('should allow requests without Sec-Fetch-Site (Node.js/CLI clients)', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
-    // Node.js clients don't send Sec-Fetch-Site, only Content-Type: application/json.
-    // Request should pass the middleware (will 404 because no session exists, which is fine).
     const res = await httpRequest({
       path: '/cli/execute',
       headers: { 'Content-Type': 'application/json' },
     })
-    // 404 = passed middleware, session just doesn't exist
     expect(res.status).toBe(404)
   })
 
   it('should allow same-origin browser requests', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
     const res = await httpRequest({
       path: '/cli/execute',
       headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' },
     })
-    // 404 = passed middleware
     expect(res.status).toBe(404)
   })
 
   it('should enforce token on /cli/* and /recording/* when token mode is enabled', async () => {
     const secretToken = 'test-secret-token'
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, token: secretToken, logger })
+    await startRelay({ token: secretToken })
 
-    // No token → 401
     const noToken = await httpRequest({
       path: '/cli/sessions',
       method: 'GET',
@@ -240,7 +207,6 @@ describe('Security Tests', () => {
     })
     expect(noToken.status).toBe(401)
 
-    // Wrong token → 401
     const wrongToken = await httpRequest({
       path: '/cli/sessions',
       method: 'GET',
@@ -248,7 +214,6 @@ describe('Security Tests', () => {
     })
     expect(wrongToken.status).toBe(401)
 
-    // Correct token via Authorization header → pass middleware
     const bearerOk = await httpRequest({
       path: '/cli/sessions',
       method: 'GET',
@@ -256,11 +221,9 @@ describe('Security Tests', () => {
     })
     expect(bearerOk.status).toBe(200)
 
-    // Correct token via query param → pass middleware
-    const queryOk = await fetch(`http://127.0.0.1:${TEST_PORT}/cli/sessions?token=${secretToken}`)
+    const queryOk = await fetch(`http://127.0.0.1:${port}/cli/sessions?token=${secretToken}`)
     expect(queryOk.status).toBe(200)
 
-    // Token also enforced on /recording/*
     const recordingNoToken = await httpRequest({
       path: '/recording/status',
       method: 'GET',
@@ -275,14 +238,14 @@ describe('Security Tests', () => {
     })
     expect(recordingWithToken.status).toBe(200)
 
-    const mcpLogWithoutToken = await fetch(`http://127.0.0.1:${TEST_PORT}/mcp-log`, {
+    const mcpLogWithoutToken = await fetch(`http://127.0.0.1:${port}/mcp-log`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ level: 'log', args: ['test'] }),
     })
     expect(mcpLogWithoutToken.status).toBe(401)
 
-    const mcpLogWithToken = await fetch(`http://127.0.0.1:${TEST_PORT}/mcp-log`, {
+    const mcpLogWithToken = await fetch(`http://127.0.0.1:${port}/mcp-log`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${secretToken}`,
@@ -295,12 +258,12 @@ describe('Security Tests', () => {
 
   it('should enforce token on browser metadata routes when token mode is enabled', async () => {
     const secretToken = 'test-secret-token'
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, token: secretToken })
+    await startRelay({ token: secretToken })
     const paths = ['/extension/status', '/extensions/status', '/json/list']
 
     const unauthorizedStatuses = await Promise.all(
       paths.map(async (path) => {
-        const response = await fetch(`http://127.0.0.1:${TEST_PORT}${path}`)
+        const response = await fetch(`http://127.0.0.1:${port}${path}`)
         return response.status
       }),
     )
@@ -308,7 +271,7 @@ describe('Security Tests', () => {
 
     const authorizedStatuses = await Promise.all(
       paths.map(async (path) => {
-        const response = await fetch(`http://127.0.0.1:${TEST_PORT}${path}`, {
+        const response = await fetch(`http://127.0.0.1:${port}${path}`, {
           headers: { Authorization: `Bearer ${secretToken}` },
         })
         return response.status
@@ -318,8 +281,7 @@ describe('Security Tests', () => {
   })
 
   it('should allow the extension worker to call /recorder/start and /recorder/stop', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
     // Service worker fetch is Sec-Fetch-Site: cross-site (chrome-extension → localhost).
     // These two routes skip that block so the toolbar Record button works.
@@ -344,11 +306,10 @@ describe('Security Tests', () => {
   })
 
   it('should not allow a website origin to pass CORS preflight on /recorder/start', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
     const preflight = ({ origin }: { origin: string }) => {
-      return fetch(`http://127.0.0.1:${TEST_PORT}/recorder/start`, {
+      return fetch(`http://127.0.0.1:${port}/recorder/start`, {
         method: 'OPTIONS',
         headers: {
           Origin: origin,
@@ -369,10 +330,8 @@ describe('Security Tests', () => {
   })
 
   it('should still enforce Content-Type on /recorder/* cross-origin requests', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
-    // text/plain POST to /recorder/start should still be rejected (415)
     const textPlain = await httpRequest({
       path: '/recorder/start',
       headers: { 'Content-Type': 'text/plain', 'Sec-Fetch-Site': 'cross-site' },
@@ -381,19 +340,18 @@ describe('Security Tests', () => {
   })
 
   it('should not require token on local routes when no token is configured', async () => {
-    const logger = createFileLogger()
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT, logger })
+    await startRelay()
 
     const paths = ['/cli/sessions', '/extension/status', '/extensions/status', '/json/list']
     const statuses = await Promise.all(
       paths.map(async (path) => {
-        const response = await fetch(`http://127.0.0.1:${TEST_PORT}${path}`)
+        const response = await fetch(`http://127.0.0.1:${port}${path}`)
         return response.status
       }),
     )
     expect(statuses).toEqual(paths.map(() => 200))
 
-    const mcpLog = await fetch(`http://127.0.0.1:${TEST_PORT}/mcp-log`, {
+    const mcpLog = await fetch(`http://127.0.0.1:${port}/mcp-log`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ level: 'log', args: ['test'] }),

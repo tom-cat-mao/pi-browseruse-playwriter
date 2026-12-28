@@ -10,7 +10,6 @@ import { getCdpUrl } from './utils.js'
 import { getCDPSessionForPage } from './cdp-session.js'
 import { setupTestContext, cleanupTestContext, getExtensionServiceWorker, type TestContext } from './test-utils.js'
 
-const TEST_PORT = 19986
 const SNAPSHOTS_DIR = path.join(import.meta.dirname, 'aria-snapshots')
 const AX_DEBUG_DIR = path.join(import.meta.dirname, '__snapshots__', 'ax-debug')
 const SHOULD_DUMP_AX = process.env.PLAYWRITER_DUMP_AX === '1'
@@ -74,7 +73,7 @@ describe('aria-snapshot', () => {
   let page: Page
 
   beforeAll(async () => {
-    ctx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'aria-snapshot-test-', toggleExtension: true })
+    ctx = await setupTestContext({ port: 0, tempDirPrefix: 'aria-snapshot-test-', toggleExtension: true })
     page = await ctx.browserContext.newPage()
     const serviceWorker = await getExtensionServiceWorker(ctx.browserContext)
     await page.goto('about:blank')

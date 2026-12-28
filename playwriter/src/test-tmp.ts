@@ -1,7 +1,8 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const worktreeTmpDir = path.resolve(process.cwd(), 'tmp')
+const worktreeTmpDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'tmp')
 
 /** Temp dirs for tests always live inside the worktree ./tmp directory. */
 export function makeTestTmpDir(prefix: string): string {
@@ -10,5 +11,5 @@ export function makeTestTmpDir(prefix: string): string {
 }
 
 export function removeTestTmpDir(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true })
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }

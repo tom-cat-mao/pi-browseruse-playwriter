@@ -37,23 +37,44 @@ async function getFreePort(): Promise<number> {
   })
 }
 
+function cleanRuntimeEnv(overrides: Record<string, string>, dataDir: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('PI_BROWSER_')) delete env[key]
+  }
+  return {
+    ...env,
+    PI_BROWSER_HOST: '127.0.0.1',
+    PI_BROWSER_DATA_DIR: dataDir,
+    PI_BROWSER_LOG_FILE_PATH: path.join(dataDir, 'relay-server.log'),
+    PI_BROWSER_CDP_LOG_FILE_PATH: path.join(dataDir, 'cdp.jsonl'),
+    PLAYWRITER_RECORDINGS_DIR: path.join(dataDir, 'recordings'),
+    ...overrides,
+  }
+}
+
 function spawnRuntime({
   port,
   dataDir,
   token,
+  host,
 }: {
   port: number
   dataDir: string
   token?: string
+  host?: string
 }): ChildProcess {
+  const resolvedHost = host ?? '127.0.0.1'
   return spawn(viteNodeBinary, ['src/runtime-cli.ts'], {
     cwd: playwriterDir,
-    env: {
-      ...process.env,
-      PI_BROWSER_PORT: String(port),
-      PI_BROWSER_DATA_DIR: dataDir,
-      ...(token ? { PI_BROWSER_TOKEN: token } : {}),
-    },
+    env: cleanRuntimeEnv(
+      {
+        PI_BROWSER_HOST: resolvedHost,
+        PI_BROWSER_PORT: resolvedHost.startsWith('http://') ? '' : String(port),
+        PI_BROWSER_TOKEN: token ?? '',
+      },
+      dataDir,
+    ),
     stdio: ['ignore', 'ignore', 'pipe'],
   })
 }
@@ -115,13 +136,53 @@ describe('pi-browser-runtime entry', () => {
     }
   }, 60000)
 
+  it('binds a full http URL in PI_BROWSER_HOST using the URL port', async () => {
+    const tmpDir = makeTestTmpDir('runtime-cli-url-host')
+    const port = await getFreePort()
+    const child = spawnRuntime({ host: `http://127.0.0.1:${port}`, port, dataDir: tmpDir })
+
+    try {
+      expect(await waitForVersion({ port, timeoutMs: 30000 })).toBe(true)
+      expect(fs.existsSync(path.join(tmpDir, 'relay-server.log'))).toBe(true)
+      expect(fs.existsSync(path.join(tmpDir, 'cdp.jsonl'))).toBe(true)
+    } finally {
+      child.kill('SIGTERM')
+      await once(child, 'exit')
+      removeTestTmpDir(tmpDir)
+    }
+  }, 60000)
+
+  it('exits non-zero when PI_BROWSER_PORT conflicts with a port in PI_BROWSER_HOST', async () => {
+    const tmpDir = makeTestTmpDir('runtime-cli-port-conflict')
+    const portA = await getFreePort()
+    const portB = await getFreePort()
+    const child = spawn(viteNodeBinary, ['src/runtime-cli.ts'], {
+      cwd: playwriterDir,
+      env: cleanRuntimeEnv(
+        {
+          PI_BROWSER_HOST: `http://127.0.0.1:${portA}`,
+          PI_BROWSER_PORT: String(portB),
+        },
+        tmpDir,
+      ),
+      stdio: 'ignore',
+    })
+
+    try {
+      const [exitCode] = await once(child, 'exit')
+      expect(exitCode).toBe(1)
+    } finally {
+      child.kill('SIGTERM')
+      removeTestTmpDir(tmpDir)
+    }
+  }, 60000)
+
   it('does not report success for an occupied port without the managed API and keeps the owner log intact', async () => {
     const tmpDir = makeTestTmpDir('runtime-cli-occupied')
     const logFile = path.join(tmpDir, 'relay-server.log')
     const marker = 'log-line-from-owner\n'
     fs.writeFileSync(logFile, marker)
 
-    const port = await getFreePort()
     const foreignServer = http.createServer((req, res) => {
       if (req.url === '/version') {
         res.setHeader('content-type', 'application/json')
@@ -132,8 +193,11 @@ describe('pi-browser-runtime entry', () => {
       res.end('not found')
     })
     await new Promise<void>((resolve) => {
-      foreignServer.listen(port, '127.0.0.1', resolve)
+      foreignServer.listen(0, '127.0.0.1', resolve)
     })
+    const foreignAddress = foreignServer.address()
+    if (!foreignAddress || typeof foreignAddress === 'string') throw new Error('foreign server failed to bind')
+    const port = foreignAddress.port
 
     const child = spawnRuntime({ port, dataDir: tmpDir })
     try {
@@ -179,13 +243,14 @@ describe('pi-browser-runtime entry', () => {
     const port = await getFreePort()
     const publicChild = spawn(viteNodeBinary, ['src/runtime-cli.ts'], {
       cwd: playwriterDir,
-      env: {
-        ...process.env,
-        PI_BROWSER_HOST: '0.0.0.0',
-        PI_BROWSER_PORT: String(port),
-        PI_BROWSER_TOKEN: '',
-        PI_BROWSER_DATA_DIR: tmpDir,
-      },
+      env: cleanRuntimeEnv(
+        {
+          PI_BROWSER_HOST: '0.0.0.0',
+          PI_BROWSER_PORT: String(port),
+          PI_BROWSER_TOKEN: '',
+        },
+        tmpDir,
+      ),
       stdio: 'ignore',
     })
 

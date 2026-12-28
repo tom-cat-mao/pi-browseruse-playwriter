@@ -11,9 +11,15 @@ import type { BrowserContext, Frame, Page, Request } from '@xmorse/playwright-co
 import { getCDPSessionForPage, type ICDPSession } from './cdp-session.js'
 
 // Read at call time (not module load) so tests can point recordings at a temp
-// dir via PLAYWRITER_RECORDINGS_DIR without polluting ~/.playwriter
+// dir via PLAYWRITER_RECORDINGS_DIR, and managed runtime recordings stay inside
+// PI_BROWSER_DATA_DIR instead of polluting legacy ~/.playwriter.
 export function getRecordingsDir(): string {
-  return process.env.PLAYWRITER_RECORDINGS_DIR || path.join(os.homedir(), '.playwriter', 'recordings')
+  return (
+    process.env.PLAYWRITER_RECORDINGS_DIR ||
+    (process.env.PI_BROWSER_DATA_DIR
+      ? path.join(process.env.PI_BROWSER_DATA_DIR, 'recordings')
+      : path.join(os.homedir(), '.playwriter', 'recordings'))
+  )
 }
 
 export function recordingFilePath(recordingId: string): string {

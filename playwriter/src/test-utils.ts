@@ -1,39 +1,39 @@
-import { exec } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import http from 'node:http'
 import net from 'node:net'
+import crypto from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { chromium, BrowserContext } from '@xmorse/playwright-core'
 import path from 'node:path'
 import fs from 'node:fs'
-import os from 'node:os'
 import { startPlayWriterCDPRelayServer, type RelayServer } from './cdp-relay.js'
-import { createFileLogger } from './create-logger.js'
-import { killPortProcess } from './kill-port.js'
+import { createFileLogger, type Logger } from './create-logger.js'
+import { createCdpLogger, type CdpLogger } from './cdp-log.js'
+import { makeTestTmpDir, removeTestTmpDir } from './test-tmp.js'
 
-const execAsync = promisify(exec)
-const extensionBuildQueues: Map<string, Promise<void>> = new Map()
+const execFileAsync = promisify(execFile)
+const playwriterDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-async function buildExtension({ port, distDir }: { port: number; distDir: string }): Promise<void> {
-  const previous = extensionBuildQueues.get(distDir) || Promise.resolve()
-  const buildPromise = previous
-    .catch((error) => {
-      console.error('Previous extension build failed:', error)
-    })
-    .then(async () => {
-      // Build into a per-port dist to avoid parallel test runs overwriting each other.
-      // These Chrome suites assert the upstream dev extension identity and the
-      // legacy relay only accepts the upstream origin allowlist, so this harness
-      // pins the legacy build: plain `pnpm build` is the fork identity now.
-      await execAsync(`TESTING=1 PLAYWRITER_PORT=${port} PLAYWRITER_EXTENSION_DIST=${distDir} pnpm build:legacy`, {
-        cwd: '../extension',
-      })
-    })
+export function getExtensionDir(): string {
+  return path.resolve(playwriterDir, '..', 'extension')
+}
 
-  extensionBuildQueues.set(
-    distDir,
-    buildPromise.finally(() => {}),
-  )
-  await buildPromise
+async function buildExtension({ port, distDirName }: { port: number; distDirName: string }): Promise<void> {
+  // Legacy Chrome suites assert the upstream dev extension identity; build it
+  // with an explicit port into a unique output dir so parallel runs never share
+  // or overwrite another run's bundle. Never kill an existing port owner.
+  const pnpmCommand = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+  await execFileAsync(pnpmCommand, ['build:legacy'], {
+    cwd: getExtensionDir(),
+    env: {
+      ...process.env,
+      TESTING: '1',
+      PLAYWRITER_PORT: String(port),
+      PLAYWRITER_EXTENSION_DIST: distDirName,
+    },
+    maxBuffer: 16 * 1024 * 1024,
+  })
 }
 
 export async function getExtensionServiceWorker(context: BrowserContext) {
@@ -73,78 +73,123 @@ export interface TestContext {
   browserContext: BrowserContext
   userDataDir: string
   relayServer: RelayServer
+  /** OS-assigned loopback relay port (never a hardcoded shared port). */
+  port: number
+  extensionPath: string
+  logFilePath: string
+  cdpLogFilePath: string
+  extensionDistDir: string
+  testRootDir: string
+  logger: Logger
+  cdpLogger: CdpLogger
 }
 
 export async function setupTestContext({
-  port,
+  port = 0,
   tempDirPrefix,
   toggleExtension = false,
   additionalExtensions = [],
 }: {
-  port: number
+  /** Requested relay port; defaults to 0 so the OS picks a free ephemeral port. */
+  port?: number
   tempDirPrefix: string
   /** Create initial page and toggle extension on it */
   toggleExtension?: boolean
   /** Additional extension paths to load alongside the main playwriter extension */
   additionalExtensions?: string[]
 }): Promise<TestContext> {
-  await killPortProcess({ port }).catch(() => {})
+  const testRootDir = makeTestTmpDir(tempDirPrefix)
+  const userDataDir = path.join(testRootDir, 'profile')
+  const distDirName = `dist-test-${crypto.randomBytes(6).toString('hex')}`
+  const extensionDistDir = path.join(getExtensionDir(), distDirName)
+  const logFilePath = path.join(testRootDir, 'relay-server.log')
+  const cdpLogFilePath = path.join(testRootDir, 'cdp.jsonl')
+  const logger = createFileLogger({ logFilePath })
+  const cdpLogger = createCdpLogger({ logFilePath: cdpLogFilePath })
+  let relayServer: RelayServer | undefined
+  let browserContext: BrowserContext | undefined
 
-  // Use a port-scoped dist folder so parallel tests don't replace each other's extension builds.
-  const distDir = `dist-${port}`
-
-  console.log('Building extension...')
-  await buildExtension({ port, distDir })
-  console.log('Extension built')
-
-  const localLogPath = path.join(process.cwd(), 'relay-server.log')
-  const logger = createFileLogger({ logFilePath: localLogPath })
-  const relayServer = await startPlayWriterCDPRelayServer({ port, logger })
-
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), tempDirPrefix))
-  const extensionPath = path.resolve('../extension', distDir)
-  const allExtensionPaths = [extensionPath, ...additionalExtensions].join(',')
-
-  const browserContext = await chromium.launchPersistentContext(userDataDir, {
-    channel: 'chromium',
-    headless: !process.env.HEADFUL,
-    colorScheme: 'dark',
-    args: [`--disable-extensions-except=${allExtensionPaths}`, `--load-extension=${allExtensionPaths}`],
-  })
-
-  const serviceWorker = await getExtensionServiceWorker(browserContext)
-
-  if (toggleExtension) {
-    const page = await browserContext.newPage()
-    await page.goto('about:blank')
-    await serviceWorker.evaluate(async () => {
-      await (globalThis as any).toggleExtensionForActiveTab()
+  try {
+    // Bind the relay FIRST on port 0 and keep it bound for the whole extension
+    // build: the extension is baked with an OS-assigned port that cannot collide.
+    relayServer = await startPlayWriterCDPRelayServer({
+      port,
+      logger,
+      cdpLogger,
+      cloudSessionsFilePath: false,
     })
-  }
+    const boundPort = relayServer.port
 
-  return { browserContext, userDataDir, relayServer }
+    console.log(`Building extension for ephemeral relay port ${boundPort}...`)
+    await buildExtension({ port: boundPort, distDirName })
+
+    const extensionPath = extensionDistDir
+    const allExtensionPaths = [extensionPath, ...additionalExtensions].join(',')
+
+    browserContext = await chromium.launchPersistentContext(userDataDir, {
+      channel: 'chromium',
+      headless: !process.env.HEADFUL,
+      colorScheme: 'dark',
+      args: [`--disable-extensions-except=${allExtensionPaths}`, `--load-extension=${allExtensionPaths}`],
+    })
+
+    const serviceWorker = await getExtensionServiceWorker(browserContext)
+
+    if (toggleExtension) {
+      const page = await browserContext.newPage()
+      await page.goto('about:blank')
+      await serviceWorker.evaluate(async () => {
+        await (globalThis as any).toggleExtensionForActiveTab()
+      })
+    }
+
+    return {
+      browserContext,
+      userDataDir,
+      relayServer,
+      port: boundPort,
+      extensionPath,
+      logFilePath,
+      cdpLogFilePath,
+      extensionDistDir,
+      testRootDir,
+      logger,
+      cdpLogger,
+    }
+  } catch (error) {
+    if (browserContext) await browserContext.close().catch(() => {})
+    if (relayServer) await relayServer.close().catch(() => {})
+    await Promise.all([logger.flush(), cdpLogger.flush()]).catch(() => {})
+    fs.rmSync(extensionDistDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    removeTestTmpDir(testRootDir)
+    throw error
+  }
 }
 
 export async function cleanupTestContext(
   ctx: TestContext | null,
   cleanup?: (() => Promise<void>) | null,
 ): Promise<void> {
-  if (ctx?.browserContext) {
-    await ctx.browserContext.close()
+  if (!ctx) {
+    if (cleanup) await cleanup()
+    return
   }
-  if (ctx?.relayServer) {
-    ctx.relayServer.close()
-  }
-
-  if (ctx?.userDataDir) {
-    try {
-      fs.rmSync(ctx.userDataDir, { recursive: true, force: true })
-    } catch (e) {
-      console.error('Failed to cleanup user data dir:', e)
-    }
+  if (ctx.browserContext) {
+    await ctx.browserContext.close().catch((e) => console.error('Failed to close browser context:', e))
   }
   if (cleanup) {
-    await cleanup()
+    await cleanup().catch((e) => console.error('Failed to run test cleanup hook:', e))
+  }
+  if (ctx.relayServer) {
+    await ctx.relayServer.close().catch((e) => console.error('Failed to close relay server:', e))
+  }
+  await Promise.all([ctx.logger.flush(), ctx.cdpLogger.flush()]).catch(() => {})
+
+  try {
+    fs.rmSync(ctx.extensionDistDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    removeTestTmpDir(ctx.testRootDir)
+  } catch (e) {
+    console.error('Failed to cleanup test directories:', e)
   }
 }
 

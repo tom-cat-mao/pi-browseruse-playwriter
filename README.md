@@ -60,6 +60,27 @@ There is no npm release yet, so the Pi package is installed from this checkout.
 The runtime is not a service you manage: Pi starts it on first tool use, and
 `/browser-status` reports reachability, capabilities and connected profiles.
 
+### Custom local runtime endpoint
+
+By default the runtime listens on `127.0.0.1:19989` with data in `~/.pi-browser-use`.
+`PI_BROWSER_HOST` (a bare host or `http://` URL — a URL's port wins, and a conflicting
+`PI_BROWSER_PORT` is rejected; non-loopback hosts or `https://` URLs are treated as an
+external runtime and never auto-launched locally), `PI_BROWSER_PORT`,
+`PI_BROWSER_TOKEN` (the extension side pairs via `piBrowserToken` in extension
+`storage.local`) and `PI_BROWSER_DATA_DIR` all apply to Pi and the runtime.
+
+The browser extension cannot read Pi's environment variables: its endpoint is baked
+in at build time. Fork development builds — Chrome (`pnpm --filter mcp-extension build`)
+and Firefox (`pnpm --filter mcp-extension build:firefox`) — both read a loopback
+`PI_BROWSER_HOST` (bare host) and `PI_BROWSER_PORT` (default `19989`), and fork builds
+ignore legacy `PLAYWRITER_PORT`. To use a non-default local port, rebuild the matching
+unpacked extension with the same `PI_BROWSER_*` values and load it in the browser.
+
+Official ZIP/XPI packages on GitHub Releases are compiled for the default
+`127.0.0.1:19989` (with a fixed fork extension ID) so developer-machine environment
+variables cannot leak into release artifacts; either keep the default port with release
+packages or use a self-built extension.
+
 ## What it can do
 
 - Drive a real tab by explicit `tabId`: accessibility snapshot, click, fill,

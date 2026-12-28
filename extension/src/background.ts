@@ -1,4 +1,5 @@
-declare const process: { env: { PLAYWRITER_PORT: string } }
+declare const __PLAYWRITER_RELAY_HOST__: string
+declare const __PLAYWRITER_RELAY_PORT__: number
 // Injected by vite at build time from playwriter/package.json version.
 // CLI/MCP compare this against their own version to warn when the extension is outdated.
 declare const __PLAYWRITER_VERSION__: string
@@ -15,6 +16,12 @@ import type { CDPEvent, Protocol } from 'playwriter/src/cdp-types'
 import type { ExtensionCommandMessage, ExtensionResponseMessage } from 'playwriter/src/protocol'
 import type { BrowserRequest } from 'playwriter/src/browser-protocol'
 import { ManagedGroups } from './managed-groups'
+import { isRestrictedExtensionTargetUrl } from './extension-url'
+import {
+  buildRuntimeAuthHeaders,
+  normalizeRuntimeToken,
+  RUNTIME_TOKEN_STORAGE_KEY,
+} from './runtime-auth'
 import { handleGhostBrowserCommand, type GhostBrowserCommandParams } from 'playwriter/src/ghost-browser'
 // Inlined at build time via vite ?raw. Source: playwriter/src/ghost-cursor-client.ts
 import ghostCursorBundleCode from '../../playwriter/dist/ghost-cursor-client.js?raw'
@@ -34,8 +41,13 @@ function isTruthy<T>(value: T): value is NonNullable<T> {
   return Boolean(value)
 }
 
-const RELAY_HOST = '127.0.0.1'
-const RELAY_PORT = Number(process.env.PLAYWRITER_PORT) || 19988
+const RELAY_HOST = __PLAYWRITER_RELAY_HOST__
+const RELAY_PORT = __PLAYWRITER_RELAY_PORT__
+
+async function getRuntimeAuthToken(): Promise<string | undefined> {
+  const stored = await chrome.storage.local.get(RUNTIME_TOKEN_STORAGE_KEY)
+  return normalizeRuntimeToken(stored[RUNTIME_TOKEN_STORAGE_KEY])
+}
 
 // CDP commands that should return near-instantly on a healthy tab. If a tab is
 // frozen/hibernated (e.g. Ghost Browser suspended tabs), chrome.debugger.sendCommand
@@ -660,8 +672,10 @@ class ConnectionManager {
       // steal the slot back and disconnect the live browser instance.
       if (store.getState().connectionState === 'extension-replaced') {
         try {
+          const token = await getRuntimeAuthToken()
           const response = await fetch(`http://${RELAY_HOST}:${RELAY_PORT}/extension/status`, {
             method: 'GET',
+            headers: buildRuntimeAuthHeaders(token),
             signal: AbortSignal.timeout(2000),
           })
           const data = (await response.json()) as { connected: boolean; activeTargets: number }
@@ -1408,36 +1422,38 @@ async function removeRestrictedIframes(tabId: number): Promise<number> {
     const results = await chrome.scripting.executeScript({
       // allFrames: true ensures we also scan same-origin subframes, not just the top document.
       target: { tabId, allFrames: true },
-      func: (ownExtIds: string[]) => {
-        // Traverse both the document and any open shadow roots, since some extensions
-        // inject their chrome-extension:// iframes inside shadow DOM.
-        const roots: ParentNode[] = [document]
-        const elements = document.querySelectorAll('*')
-        elements.forEach((el) => {
-          const shadow = (el as HTMLElement).shadowRoot
-          if (shadow) {
-            roots.push(shadow)
-          }
-        })
-
+      func: (ownExtId: string) => {
+        // Traverse the document and all nested open shadow roots, since extensions
+        // can inject chrome-extension:// iframes inside nested shadow DOM.
+        const queue: ParentNode[] = [document]
+        const visited = new Set<ParentNode>([document])
         let removed = 0
-        for (const root of roots) {
+        while (queue.length > 0) {
+          const root = queue.shift()
+          if (!root) continue
           root.querySelectorAll('iframe').forEach((iframe) => {
             const src = iframe.src || iframe.getAttribute('src') || ''
             if (!src.startsWith('chrome-extension://')) {
               return
             }
             const extId = src.replace('chrome-extension://', '').split('/')[0]
-            if (ownExtIds.includes(extId)) {
+            if (extId === ownExtId) {
               return
             }
             iframe.remove()
             removed++
           })
+          root.querySelectorAll('*').forEach((el) => {
+            const shadow = (el as HTMLElement).shadowRoot
+            if (shadow && !visited.has(shadow)) {
+              visited.add(shadow)
+              queue.push(shadow)
+            }
+          })
         }
         return removed
       },
-      args: [OUR_EXTENSION_IDS],
+      args: [chrome.runtime.id],
     })
     const totalRemoved = results.reduce((sum, r) => sum + (r.result ?? 0), 0)
     if (totalRemoved > 0) {
@@ -1883,32 +1899,10 @@ async function resetDebugger(): Promise<void> {
   }
 }
 
-// Our extension IDs - allow attaching to our own extension pages for debugging
-const OUR_EXTENSION_IDS = [
-  'jfeammnjpkecdekppnclgkkffahnhfhe', // Production extension (Chrome Web Store)
-  'pebbngnfojnignonigcnkdilknapkgid', // Dev extension (stable ID from manifest key)
-  'eeklahpecooapnailfaebkjjembkjhhg', // Fork dev extension (built with PLAYWRITER_FORK_DEV_KEY=1)
-]
-
 // undefined URL is for about:blank pages (not restricted) and chrome:// URLs (restricted).
 // We can't distinguish them without the `tabs` permission, so we just let attachment fail.
 function isRestrictedUrl(url: string | undefined): boolean {
-  if (!url) return false
-
-  // Allow our own extension pages, block all other extensions
-  if (url.startsWith('chrome-extension://')) {
-    const extensionId = url.replace('chrome-extension://', '').split('/')[0]
-    return !OUR_EXTENSION_IDS.includes(extensionId)
-  }
-
-  const restrictedPrefixes = [
-    'chrome://',
-    'devtools://',
-    'edge://',
-    'https://chrome.google.com/',
-    'https://chromewebstore.google.com/',
-  ]
-  return restrictedPrefixes.some((prefix) => url.startsWith(prefix))
+  return isRestrictedExtensionTargetUrl({ url, ownExtensionId: chrome.runtime.id })
 }
 
 // Managed (Pi) ownership runtime. The registry in chrome.storage.local is the
@@ -2072,7 +2066,7 @@ async function openTutorialPage(): Promise<void> {
       }
       return
     }
-    await chrome.tabs.create({ url: `${TUTORIAL_PAGE_PATH}?port=${RELAY_PORT}` })
+    await chrome.tabs.create({ url: TUTORIAL_PAGE_PATH })
   } catch (e) {
     logger.debug('Failed to open tutorial page:', e)
   }
@@ -2729,11 +2723,15 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
       return false
     }
     toolbarStartInFlight = true
-    fetch(`http://${RELAY_HOST}:${RELAY_PORT}/recorder/start`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    })
+    getRuntimeAuthToken()
+      .then((token) => {
+        return fetch(`http://${RELAY_HOST}:${RELAY_PORT}/recorder/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...buildRuntimeAuthHeaders(token) },
+          body: '{}',
+          signal: AbortSignal.timeout(20_000),
+        })
+      })
       .then(async (response) => {
         const result = (await response.json().catch(() => {
           return {}
@@ -2768,17 +2766,35 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
 
   if (message.action === 'actionRecorderStop') {
     const senderTabId = sender.tab?.id
-    fetch(`http://${RELAY_HOST}:${RELAY_PORT}/recorder/stop`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(toolbarRecordingId ? { recordingId: toolbarRecordingId } : {}),
-    })
-      .then((r) => r.json())
-      .then((result: { recordingId?: string; error?: string }) => {
+    getRuntimeAuthToken()
+      .then((token) => {
+        return fetch(`http://${RELAY_HOST}:${RELAY_PORT}/recorder/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...buildRuntimeAuthHeaders(token) },
+          body: JSON.stringify(toolbarRecordingId ? { recordingId: toolbarRecordingId } : {}),
+          signal: AbortSignal.timeout(30_000),
+        })
+      })
+      .then(async (r) => {
+        const text = await r.text()
+        let result: { recordingId?: string; error?: string }
+        try {
+          result = JSON.parse(text) as { recordingId?: string; error?: string }
+        } catch {
+          result = { error: text || `HTTP ${r.status}` }
+        }
+        return { httpOk: r.ok, httpStatus: r.status, ...result }
+      })
+      .then((result: { httpOk: boolean; httpStatus: number; recordingId?: string; error?: string }) => {
         if (!result.recordingId) {
-          logger.error('Action recorder stop failed:', result.error || 'unknown')
+          const detail = result.error || 'unknown'
+          const errorMessage =
+            result.httpOk || detail.startsWith(`HTTP ${result.httpStatus}`)
+              ? detail
+              : `HTTP ${result.httpStatus}: ${detail}`
+          logger.error('Action recorder stop failed:', errorMessage)
           if (senderTabId) {
-            toastToolbar(senderTabId, result.error || 'Failed to stop recording')
+            toastToolbar(senderTabId, errorMessage)
           }
           return
         }
@@ -2821,6 +2837,9 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
       })
       .catch((err) => {
         logger.error('Action recorder stop failed:', err)
+        if (senderTabId) {
+          toastToolbar(senderTabId, 'Failed to stop recording')
+        }
       })
     return false
   }

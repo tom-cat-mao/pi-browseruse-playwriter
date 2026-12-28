@@ -189,6 +189,11 @@ pi install ./pi</code></pre>
               <li>
                 如果 <code>PI_BROWSER_HOST</code> 指向非回环地址，Pi 工具包会把它当成远端 runtime，不会在本机自动拉起进程。
               </li>
+              <li>
+                浏览器扩展连的是构建时确定的回环地址（默认 <code>127.0.0.1:19989</code>），改过
+                <code>PI_BROWSER_HOST</code> 或 <code>PI_BROWSER_PORT</code> 任一变量时都需要带上同样的环境变量重新构建扩展；若 runtime 设了
+                <code>PI_BROWSER_TOKEN</code>，请在扩展 <code>storage.local</code> 里设置 <code>piBrowserToken</code>。
+              </li>
             </ul>
           </section>
 

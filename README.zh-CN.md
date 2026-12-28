@@ -53,6 +53,23 @@ pi install ./pi
 目前没有 npm 发布，Pi 包直接从这个检出目录安装。runtime 不需要手动守护：Pi 在首次
 调用工具时自动拉起，`/browser-status` 可查看连通性、能力与已连接的 profile。
 
+### 自定义本地 runtime 端点
+
+默认 runtime 监听 `127.0.0.1:19989`，数据目录为 `~/.pi-browser-use`。`PI_BROWSER_HOST`
+（裸 host 或 `http://` URL——以 URL 中的端口为准，与 `PI_BROWSER_PORT` 冲突时报错；
+非回环地址或 `https://` URL 视为外部 runtime，不会在本机自动拉起）、`PI_BROWSER_PORT`、
+`PI_BROWSER_TOKEN`（扩展侧通过扩展 `storage.local` 中的 `piBrowserToken` 配对）与
+`PI_BROWSER_DATA_DIR` 对 Pi 和 runtime 均生效。
+
+浏览器扩展读不到 Pi 的环境变量：端点在**构建时**固化。fork 开发构建——Chrome
+（`pnpm --filter mcp-extension build`）与 Firefox
+（`pnpm --filter mcp-extension build:firefox`）——都读取 loopback `PI_BROWSER_HOST`
+（裸 host）与 `PI_BROWSER_PORT`（默认 `19989`），fork 构建忽略旧的 `PLAYWRITER_PORT`。
+使用非默认本地端口时，需用同一组 `PI_BROWSER_*` 重新构建对应的 unpacked 扩展并在浏览器中加载。
+
+GitHub Releases 上的正式 ZIP/XPI 固定编译为默认 `127.0.0.1:19989`（fork 扩展 ID 固定），
+防止开发机环境变量污染发布包；请在使用 release 包时保持默认端口，或改用自行构建的扩展。
+
 ## 能力概览
 
 - 用显式 `tabId` 读写真实标签：可访问性快照、点击、填表、evaluate、截图、控制台日志
