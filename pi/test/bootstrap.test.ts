@@ -6,6 +6,8 @@
  * resolveRuntimeEntry (pure) and the remote guard.
  */
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as bootstrap from "../extensions/bootstrap.ts";
 import { BrowserRuntimeClient } from "../extensions/runtime-client.ts";
@@ -13,6 +15,13 @@ import { startResettingServer, startTestServer, validCapabilities, type TestServ
 
 let server: TestServer;
 const savedEnv = { ...process.env };
+const tempDirs: string[] = [];
+
+function makeTempPackageRoot(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bootstrap-test-"));
+  tempDirs.push(dir);
+  return dir;
+}
 
 beforeEach(async () => {
   server = await startTestServer();
@@ -21,6 +30,9 @@ beforeEach(async () => {
 afterEach(async () => {
   await server.close();
   process.env = { ...savedEnv };
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   bootstrap.reset();
 });
 
@@ -117,6 +129,54 @@ describe("resolveRuntimeEntry", () => {
       expect(entry.command).toBe(process.execPath);
       expect(entry.args[0]).toMatch(/pi-browser-runtime|bin-runtime/);
     }
+  });
+});
+
+describe("resolveRuntimeEntryFromDir", () => {
+  it("falls back to the repo monorepo packaged runtime bin when packageRoot has no bundled runtime", () => {
+    const packageRoot = makeTempPackageRoot();
+    const entry = bootstrap.resolveRuntimeEntryFromDir({ env: {}, packageRoot });
+    expect(entry.command).toBe(process.execPath);
+    expect(entry.args).toHaveLength(1);
+    expect(entry.args[0]).toMatch(/bin-runtime\.js$/);
+    expect(path.resolve(entry.args[0])).not.toContain(path.resolve(packageRoot));
+  });
+
+  it("prefers packageRoot/runtime/bin-runtime.js over the monorepo packaged runtime bin", () => {
+    const packageRoot = makeTempPackageRoot();
+    const runtimeDir = path.join(packageRoot, "runtime");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const bundledBin = path.join(runtimeDir, "bin-runtime.js");
+    fs.writeFileSync(bundledBin, "// fixture\n");
+
+    expect(bootstrap.resolveRuntimeEntryFromDir({ env: {}, packageRoot })).toEqual({
+      command: process.execPath,
+      args: [bundledBin],
+    });
+  });
+
+  it("still honors an explicit PI_BROWSER_RUNTIME_PATH over the bundled runtime", () => {
+    const packageRoot = makeTempPackageRoot();
+    const runtimeDir = path.join(packageRoot, "runtime");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(path.join(runtimeDir, "bin-runtime.js"), "// fixture\n");
+
+    expect(
+      bootstrap.resolveRuntimeEntryFromDir({
+        env: { PI_BROWSER_RUNTIME_PATH: "/custom/rt.mjs" },
+        packageRoot,
+      }),
+    ).toEqual({ command: process.execPath, args: ["/custom/rt.mjs"] });
+  });
+
+  it("resolveBundledRuntimeBin returns the bin path only when the file exists", () => {
+    const packageRoot = makeTempPackageRoot();
+    const bundledBin = path.join(packageRoot, "runtime", "bin-runtime.js");
+    expect(bootstrap.resolveBundledRuntimeBin({ packageRoot })).toBeNull();
+
+    fs.mkdirSync(path.dirname(bundledBin), { recursive: true });
+    fs.writeFileSync(bundledBin, "// fixture\n");
+    expect(bootstrap.resolveBundledRuntimeBin({ packageRoot })).toBe(bundledBin);
   });
 });
 

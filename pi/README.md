@@ -20,7 +20,69 @@ and `session_shutdown` never clears the runtime cache shared with other sessions
 
 ## Install
 
-No npm release yet: install from a source checkout after building the runtime.
+There is no npm release yet. Ordinary users should install the prebuilt Pi package
+from the `pi-package` branch; only build from source when developing the extension code.
+
+### Prebuilt install via Git (`pi-package` branch, no build tools or npm account needed)
+
+Prerequisite: the `pi-package` branch is built from source and published by the
+repository's `Publish Pi package` GitHub Actions workflow. It is available only
+after that workflow has published it at least once.
+
+```bash
+pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-package
+```
+
+To pin a specific release, replace the branch with its release tag, written as
+`@pi-v<version>` and created by the workflow on release commits (for example
+`git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v0.5.0`).
+
+Updating depends on what you installed:
+
+- Installed from `@pi-package` (rolling branch): update to the latest release
+  with `pi update --extensions`.
+- Installed from a `@pi-v<version>` tag (pinned): Pi treats the tag as pinned, so
+  `pi update --extensions` stays on that version and never moves to a newer tag.
+  To upgrade to a newer release, remove the old tag source and install the new one:
+
+  ```bash
+  pi remove git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<old-version>
+  pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<new-version>
+  ```
+
+Do **not** run bare `pi update` for this — bare `pi update` upgrades Pi itself.
+
+Why no build is needed: the root of `pi-package` is already a ready-to-run Pi
+package and bundles the compiled runtime under `runtime/`. After Pi clones it,
+Pi installs its dependencies and runs it directly — you do not need to clone the
+source repository, run pnpm builds, or have an npm account.
+
+The browser extension is still a separate install — it holds the browser
+connection, and the Pi package does not install browser extensions for you.
+Download the Chrome ZIP or Firefox XPI from
+[GitHub Releases](https://github.com/tom-cat-mao/pi-browseruse-playwriter/releases)
+(see the [Chrome ZIP guide](../README.md#install-the-chrome-extension)
+and [Firefox / Zen guide](../README.md#install-the-firefox--zen-add-on)).
+If you set `PI_BROWSER_TOKEN` for the runtime, configure the matching
+`piBrowserToken` key in the extension as described under
+[Configuration](#configuration).
+
+Switching install methods: do not keep both a local source path and the
+`pi-package` git source for this plugin in `settings.json` — Pi would load both
+and register duplicate tool names. Switch by removing the old source first, then
+installing the new one:
+
+```bash
+pi remove <old source>
+pi install <new source>
+# To switch back to a local checkout:
+pi install /abs/path/to/checkout/pi
+```
+
+### Install from source checkout
+
+For people modifying this package, build the runtime from a source checkout and
+install the local `pi/` directory:
 
 ```bash
 pnpm bootstrap
@@ -28,10 +90,8 @@ pnpm --filter @tom-cat/pi-browser-runtime build
 pi install ./pi
 ```
 
-The browser extension is a separate install — it holds the browser connection. See the
-repository [README](../README.md#install-the-chrome-extension) for the Chrome ZIP path
-and the [Firefox / Zen add-on](../README.md#install-the-firefox--zen-add-on);
-a ZIP installs neither the Pi package nor the runtime.
+After `pi install ./pi`, Pi loads the package from that source directory — keep
+its absolute path fixed; do not move or delete it while installed.
 
 Once installed, the package registers:
 
@@ -112,7 +172,7 @@ The Pi package reads these from the environment (a manual runtime honors the sam
 | `PI_BROWSER_PORT` | runtime port; rejected with an error if it conflicts with a port in a `PI_BROWSER_HOST` URL | `19989` |
 | `PI_BROWSER_TOKEN` | bearer token sent by the Pi HTTP client; the extension pairs via the `piBrowserToken` key in extension `storage.local` (extensions do not read environment variables) | none |
 | `PI_BROWSER_DATA_DIR` | runtime data dir (logs, `artifacts/`, `recordings/` and `cloud-sessions.json`) | `~/.pi-browser-use` |
-| `PI_BROWSER_RUNTIME_PATH` | runtime CLI entry to launch (`.ts` via resolved `tsx/cli` under `node`, not PATH `tsx`; otherwise `node`) | packaged `pi-browser-runtime` bin |
+| `PI_BROWSER_RUNTIME_PATH` | runtime CLI entry to launch (`.ts` via resolved `tsx/cli` under `node`, not PATH `tsx`; otherwise `node`) | bundled `runtime/bin-runtime.js` when present, else packaged `pi-browser-runtime` bin |
 | `PI_BROWSER_TOOLS` | set to `always` to turn dormancy off and keep every `browser_*` tool resident | unset (dormant until the gateway is called) |
 | `PI_BROWSER_AUTOSTART` | set to `false` (or `0`/`off`/`no`) to forbid local auto-launch; an unreachable runtime then errors instead of spawning | enabled |
 

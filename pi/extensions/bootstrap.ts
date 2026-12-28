@@ -227,24 +227,47 @@ export function resolveRuntimeLaunchEnv({ baseUrl, env }: { baseUrl: string; env
 /**
  * Resolve how to launch the runtime. PI_BROWSER_RUNTIME_PATH (a runtime-cli
  * entry) wins — run through node, or tsx for a TypeScript source entry in dev
- * worktrees. Otherwise locate the companion `pi-browser-runtime` bin from the
- * *installed* @tom-cat/pi-browser-runtime package via import.meta.resolve (E
- * declares it as a dependency, so it resolves without relying on PATH). The
- * PATH `pi-browser-runtime` executable is a last resort. `npx playwriter@latest`
+ * worktrees. Otherwise prefer a self-contained runtime bundled next to the Pi
+ * package (`runtime/bin-runtime.js` under packageRoot), then the companion
+ * `pi-browser-runtime` bin from the installed @tom-cat/pi-browser-runtime
+ * package via import.meta.resolve (no PATH lookup). The PATH
+ * `pi-browser-runtime` executable is a last resort. `npx playwriter@latest`
  * is intentionally never used.
  */
 export function resolveRuntimeEntry(env: NodeJS.ProcessEnv = process.env): { command: string; args: string[] } {
+  return resolveRuntimeEntryFromDir({
+    env,
+    packageRoot: path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), ".."),
+  });
+}
+
+export function resolveRuntimeEntryFromDir({
+  env,
+  packageRoot,
+}: {
+  env: NodeJS.ProcessEnv;
+  packageRoot: string;
+}): { command: string; args: string[] } {
   const explicit = env.PI_BROWSER_RUNTIME_PATH;
   if (explicit) {
     const isTypeScript = /\.(ts|mts|cts)$/.test(explicit);
     if (!isTypeScript) return { command: process.execPath, args: [explicit] };
     return { command: process.execPath, args: [resolveTsxCliEntry(explicit), explicit] };
   }
+  const bundled = resolveBundledRuntimeBin({ packageRoot });
+  if (bundled) {
+    return { command: process.execPath, args: [bundled] };
+  }
   const packaged = resolvePackagedRuntimeBin();
   if (packaged) {
     return { command: process.execPath, args: [packaged] };
   }
   return { command: "pi-browser-runtime", args: [] };
+}
+
+export function resolveBundledRuntimeBin({ packageRoot }: { packageRoot: string }): string | null {
+  const candidate = path.join(packageRoot, "runtime", "bin-runtime.js");
+  return fs.existsSync(candidate) ? candidate : null;
 }
 
 /**
@@ -310,7 +333,7 @@ async function launchRuntime(config: RuntimeClientConfig): Promise<void> {
   } catch (e) {
     const hint =
       entry.command === "pi-browser-runtime"
-        ? "install @tom-cat/pi-browser-runtime (it provides the `pi-browser-runtime` bin) or set PI_BROWSER_RUNTIME_PATH to a runtime-cli entry"
+        ? "install @tom-cat/pi-browser-runtime (it provides the `pi-browser-runtime` bin), or set PI_BROWSER_RUNTIME_PATH to a bundled runtime/bin-runtime.js or built runtime-cli entry path"
         : `check PI_BROWSER_RUNTIME_PATH=${process.env.PI_BROWSER_RUNTIME_PATH ?? "(unset)"}`;
     throw new Error(`could not launch the browser runtime (${entry.command}) at ${config.baseUrl}: ${String(e)}; ${hint}`, {
       cause: e,
