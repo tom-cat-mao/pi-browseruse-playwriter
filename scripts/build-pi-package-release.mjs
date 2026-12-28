@@ -11,6 +11,18 @@ const builtinModules = new Set(module.builtinModules)
 const packageNamePattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
 const bareImportPattern =
   /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"]([^'"]+)['"]/g
+const HOST_PROVIDED_EXTENSION_PACKAGES = new Set([
+  '@earendil-works/pi-agent-core',
+  '@earendil-works/pi-ai',
+  '@earendil-works/pi-coding-agent',
+  '@earendil-works/pi-tui',
+  '@mariozechner/pi-agent-core',
+  '@mariozechner/pi-ai',
+  '@mariozechner/pi-coding-agent',
+  '@mariozechner/pi-tui',
+  '@sinclair/typebox',
+  'typebox',
+])
 
 function assertSafeOutputDir({ outDir, repoRoot }) {
   if (typeof outDir !== 'string' || outDir.trim() === '') {
@@ -71,14 +83,22 @@ function assertNoWorkspaceVersion({ name, version }) {
   }
 }
 
+function assertNotHostProvided({ name, field, sourceLabel }) {
+  if (HOST_PROVIDED_EXTENSION_PACKAGES.has(name)) {
+    throw new Error(
+      `Host-provided extension package "${name}" cannot be included in runtime ${field} (from ${sourceLabel}); it is provided by the host and must be declared in peerDependencies with "*" instead`,
+    )
+  }
+}
+
 function buildReleaseDependencies({
   playwriterPkg,
   playwrightCoreTarballName,
   bareImports,
-  typeboxVersion = '^1.3.7',
 }) {
   const dependencies = {}
   for (const [name, version] of Object.entries(playwriterPkg.dependencies || {})) {
+    assertNotHostProvided({ name, field: 'dependencies', sourceLabel: 'playwriter' })
     if (name === '@xmorse/playwright-core') {
       continue
     }
@@ -88,6 +108,7 @@ function buildReleaseDependencies({
   dependencies['@xmorse/playwright-core'] = `file:./vendor/${playwrightCoreTarballName}`
 
   for (const name of bareImports) {
+    assertNotHostProvided({ name, field: 'dependencies', sourceLabel: 'runtime bare import' })
     if (
       name === '@xmorse/playwright-core' ||
       name.startsWith('node:') ||
@@ -108,13 +129,9 @@ function buildReleaseDependencies({
     )
   }
 
-  if (dependencies.typebox === undefined && typeboxVersion) {
-    assertNoWorkspaceVersion({ name: 'typebox', version: typeboxVersion })
-    dependencies.typebox = typeboxVersion
-  }
-
   const optionalDependencies = {}
   for (const [name, version] of Object.entries(playwriterPkg.optionalDependencies || {})) {
+    assertNotHostProvided({ name, field: 'optionalDependencies', sourceLabel: 'playwriter' })
     assertNoWorkspaceVersion({ name, version })
     optionalDependencies[name] = version
   }
@@ -123,6 +140,24 @@ function buildReleaseDependencies({
     dependencies: sortObjectKeys(dependencies),
     optionalDependencies: sortObjectKeys(optionalDependencies),
   }
+}
+
+function buildReleasePeerDependencies({ peerDependencies }) {
+  const result = {}
+  for (const [name, range] of Object.entries(peerDependencies || {})) {
+    if (!HOST_PROVIDED_EXTENSION_PACKAGES.has(name)) {
+      throw new Error(
+        `pi peerDependencies entry "${name}" is not in HOST_PROVIDED_EXTENSION_PACKAGES`,
+      )
+    }
+    if (range !== '*') {
+      throw new Error(
+        `pi peerDependencies entry "${name}" must have range "*", got ${JSON.stringify(range)}`,
+      )
+    }
+    result[name] = range
+  }
+  return sortObjectKeys(result)
 }
 
 function sortObjectKeys(object) {
@@ -381,13 +416,13 @@ function stagePiPackage({ outDir, repoRoot, packPlaywright = defaultPackPlaywrig
     return fs.readFileSync(filePath, 'utf8')
   })
   const bareImports = collectBarePackageImports({ files: runtimeJsFiles })
-  const typeboxVersion =
-    piPkg.dependencies?.typebox || piPkg.devDependencies?.typebox || '^1.3.7'
   const { dependencies, optionalDependencies } = buildReleaseDependencies({
     playwriterPkg,
     playwrightCoreTarballName,
     bareImports,
-    typeboxVersion,
+  })
+  const peerDependencies = buildReleasePeerDependencies({
+    peerDependencies: piPkg.peerDependencies,
   })
 
   writeJson(path.join(resolvedOut, 'package.json'), {
@@ -399,6 +434,7 @@ function stagePiPackage({ outDir, repoRoot, packPlaywright = defaultPackPlaywrig
     pi: structuredClone(piPkg.pi),
     dependencies,
     optionalDependencies,
+    peerDependencies,
   })
 
   fs.writeFileSync(
@@ -415,6 +451,7 @@ function stagePiPackage({ outDir, repoRoot, packPlaywright = defaultPackPlaywrig
     playwrightCoreTarballName,
     dependencies,
     optionalDependencies,
+    peerDependencies,
   }
 }
 
@@ -439,7 +476,9 @@ function parseArgs(argv) {
 export {
   assertSafeOutputDir,
   buildReleaseDependencies,
+  buildReleasePeerDependencies,
   collectBarePackageImports,
+  HOST_PROVIDED_EXTENSION_PACKAGES,
   stagePiPackage,
 }
 
