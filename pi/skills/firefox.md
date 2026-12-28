@@ -4,6 +4,14 @@ Read me when the profile in play is Firefox, or when `browser_execute`/`browser_
 differently than you expect: DOM-only input, isolated-world evaluate, bounded waits, and APIs that
 fail explicitly instead of degrading.
 
+## Strict selectors on Firefox
+
+- Direct `selector` parameters (`browser_click`, `browser_fill`, `browser_fill_form`) accept CSS
+  (including `css=`) and restricted `role=` only: `role=button` or `role=button[name="Save"]`.
+  `text=`, `internal:label=` and advanced Playwright `role=` options (such as `exact:` or regex
+  names) work in direct selectors on Chrome only; on Firefox use a snapshot ref, or
+  `page.getByText()`/`page.getByRole()` inside `browser_execute`.
+
 ## browser_evaluate on Firefox
 
 - It runs in an isolated world: this needs Firefox 153+ and the add-on's optional page-JavaScript

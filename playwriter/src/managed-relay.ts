@@ -40,8 +40,11 @@ import {
 } from './firefox-executor-protocol.js'
 import { RuntimeNetworkCaptureStore } from './runtime-network-capture.js'
 import { parseBrowserTabCandidateId } from './browser-protocol.js'
+import { formatHostForUrl } from './utils.js'
 import {
   BROWSER_PROTOCOL_VERSION,
+  MANAGED_DEFAULT_TIMEOUT_MS,
+  MANAGED_MAX_TIMEOUT_MS,
   type BrowserArtifact,
   type BrowserCapabilities,
   type BrowserBackend,
@@ -67,10 +70,9 @@ import {
   type ManagedExecutorPoolContract,
 } from './browser-protocol.js'
 
+export { MANAGED_DEFAULT_TIMEOUT_MS, MANAGED_MAX_TIMEOUT_MS }
 export const MANAGED_REQUEST_BODY_LIMIT_BYTES = 4 * 1024 * 1024
 export const MANAGED_RESPONSE_BODY_LIMIT_BYTES = 20 * 1024 * 1024
-export const MANAGED_DEFAULT_TIMEOUT_MS = 30_000
-export const MANAGED_MAX_TIMEOUT_MS = 120_000
 export const MANAGED_DEDUP_LIMIT = 1000
 export const MANAGED_DEDUP_MAX_AGE_MS = 15 * 60 * 1000
 
@@ -297,6 +299,32 @@ type ManagedClientEntry = {
   profileId: string
   browserEpoch: string
   connectionEpoch: string
+}
+
+export function buildManagedCdpUrl({
+  host,
+  port,
+  clientId,
+  params,
+}: {
+  host: string
+  port: number
+  clientId: string
+  params: URLSearchParams
+}): string {
+  let bareHost = host.trim()
+  if (/^https?:\/\//i.test(bareHost)) {
+    const url = new URL(bareHost)
+    const urlPort = url.port ? Number(url.port) : undefined
+    if (urlPort !== undefined && urlPort !== port) {
+      throw new Error(`Managed CDP host URL port (${urlPort}) conflicts with runtime port (${port})`)
+    }
+    bareHost = url.hostname
+  }
+  if (bareHost === '0.0.0.0' || bareHost === '::' || bareHost === '[::]' || bareHost === '0:0:0:0:0:0:0:0') {
+    bareHost = '127.0.0.1'
+  }
+  return `ws://${formatHostForUrl(bareHost)}:${port}/cdp/${clientId}?${params.toString()}`
 }
 
 type ManagedExecutionSlot = {
@@ -3677,8 +3705,12 @@ export class ManagedRelay {
     if (this.options.token) {
       params.set('token', this.options.token)
     }
-    const host = this.options.host === '0.0.0.0' || this.options.host === '::' ? '127.0.0.1' : this.options.host
-    const cdpUrl = `ws://${host}:${this.options.port}/cdp/${clientId}?${params.toString()}`
+    const cdpUrl = buildManagedCdpUrl({
+      host: this.options.host,
+      port: this.options.port,
+      clientId,
+      params,
+    })
     const slot: ManagedExecutionSlot = { sessionId, profileId, connectionEpoch, clientId: null, cdpUrl }
     this.slots.set(slotKey(sessionId, profileId), slot)
     return slot

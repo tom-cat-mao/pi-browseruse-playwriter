@@ -32,6 +32,7 @@ import { LeasedCDPSession, ManagedExecutionLease, ManagedTimerScope } from './ma
 import {
   encodeManagedWorkerMessage,
   errorMessage,
+  MANAGED_EXECUTOR_WORKER_PROTOCOL_VERSION,
   MAX_MANAGED_WORKER_MESSAGE_BYTES,
   parseManagedWorkerCommand,
   serializeBrowserJson,
@@ -2349,7 +2350,7 @@ export async function runManagedExecutorWorker(): Promise<void> {
   const runtime = new ManagedExecutorWorkerRuntime()
   writeWorkerMessage({
     type: 'ready',
-    protocolVersion: 1,
+    protocolVersion: MANAGED_EXECUTOR_WORKER_PROTOCOL_VERSION,
   })
   let buffer = ''
   let commandQueue: Promise<void> = Promise.resolve()

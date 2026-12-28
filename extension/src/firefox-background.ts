@@ -26,6 +26,8 @@ import { KeyedSerialQueue } from './keyed-queue'
 import { FirefoxNavigationState } from './firefox-navigation'
 import type { FirefoxNavigationSignal } from './firefox-navigation'
 import { FirefoxNetwork } from './firefox-network'
+import { buildRuntimeAuthHeaders, normalizeRuntimeToken, RUNTIME_TOKEN_STORAGE_KEY } from './runtime-auth'
+import { formatRuntimeHostForUrl, isLoopbackRuntimeHost } from './runtime-endpoint'
 import { parseFirefoxAssetRequest, parseFirefoxBrowserRequest } from './firefox-request-validation'
 import {
   FIREFOX_CAPABILITIES,
@@ -54,7 +56,7 @@ const LEDGER_LIMIT = 200
 const MAX_RESPONSE_BYTES = 65536
 declare const process: { env: { PI_BROWSER_HOST?: string; PI_BROWSER_PORT?: string } }
 const RAW_HOST = process.env.PI_BROWSER_HOST || '127.0.0.1'
-const HOST = RAW_HOST === '::1' ? '[::1]' : RAW_HOST
+const HOST = formatRuntimeHostForUrl(RAW_HOST)
 const PORT = Number(process.env.PI_BROWSER_PORT) || BROWSER_RUNTIME_PORT
 const REQUEST_TIMEOUT = 30000
 const DOM_TIMEOUT = 5000
@@ -139,7 +141,7 @@ class FirefoxBackground {
   }
 
   private async initialize(): Promise<void> {
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(HOST) || !Number.isSafeInteger(PORT) || PORT < 1 || PORT > 65535)
+    if (!isLoopbackRuntimeHost(HOST) || !Number.isSafeInteger(PORT) || PORT < 1 || PORT > 65535)
       throw new Error('Firefox runtime endpoint must be a valid loopback host and port')
     const profileStored = await this.api.storage.local.get(PROFILE_KEY)
     const profileId =
@@ -162,8 +164,8 @@ class FirefoxBackground {
       throw new Error('Persisted Firefox ownership is malformed; refusing to overwrite it')
     this.registry = registry
     await this.commit(reconcileFirefoxRegistry({ registry, browserEpoch, observedTabs: await this.api.tabs.query({}) }))
-    const tokenStored = await this.api.storage.local.get('piBrowserToken')
-    this.token = typeof tokenStored.piBrowserToken === 'string' ? tokenStored.piBrowserToken : undefined
+    const tokenStored = await this.api.storage.local.get(RUNTIME_TOKEN_STORAGE_KEY)
+    this.token = normalizeRuntimeToken(tokenStored[RUNTIME_TOKEN_STORAGE_KEY])
     this.browserName = (await this.api.runtime.getBrowserInfo()).name || 'Firefox'
     await this.updateCapabilities()
     if (!(await this.api.alarms.get(RECONNECT_ALARM))) {
@@ -361,8 +363,12 @@ class FirefoxBackground {
     this.connecting = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (this.token) headers.Authorization = `Bearer ${this.token}`
+      const tokenStored = await this.api.storage.local.get(RUNTIME_TOKEN_STORAGE_KEY)
+      this.token = normalizeRuntimeToken(tokenStored[RUNTIME_TOKEN_STORAGE_KEY])
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...buildRuntimeAuthHeaders(this.token),
+      }
       const handshake = await fetch(`http://${HOST}:${PORT}/extension/firefox-handshake`, {
         method: 'POST',
         headers,

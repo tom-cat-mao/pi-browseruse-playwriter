@@ -12,7 +12,7 @@ import {
   RuntimeRequestError,
   TRANSPORT_RESPONSE_GRACE_MS,
 } from "../extensions/runtime-client.ts";
-import { startTestServer, validCapabilities, validProfile, type TestServer } from "./test-server.ts";
+import { startResettingServer, startTestServer, validCapabilities, validProfile, type TestServer } from "./test-server.ts";
 
 let server: TestServer;
 
@@ -42,8 +42,17 @@ describe("resolveRuntimeConfig", () => {
     expect(resolveRuntimeConfig({ PI_BROWSER_HOST: "::1", PI_BROWSER_PORT: "9000" }).baseUrl).toBe("http://[::1]:9000");
   });
   it("rejects an out-of-range or non-numeric port", () => {
-    expect(() => resolveRuntimeConfig({ PI_BROWSER_PORT: "0" })).toThrow(/PI_BROWSER_PORT/);
-    expect(() => resolveRuntimeConfig({ PI_BROWSER_PORT: "nope" })).toThrow(/PI_BROWSER_PORT/);
+    for (const value of ["0", "nope", "0x10", "19989.5", "19989 "]) {
+      expect(() => resolveRuntimeConfig({ PI_BROWSER_PORT: value })).toThrow(/PI_BROWSER_PORT/);
+    }
+  });
+  it("rejects a PI_BROWSER_PORT that conflicts with an explicit URL port", () => {
+    expect(
+      resolveRuntimeConfig({ PI_BROWSER_HOST: "http://127.0.0.1:20000", PI_BROWSER_PORT: "20000" }).baseUrl,
+    ).toBe("http://127.0.0.1:20000");
+    expect(() =>
+      resolveRuntimeConfig({ PI_BROWSER_HOST: "http://127.0.0.1:20000", PI_BROWSER_PORT: "20001" }),
+    ).toThrow(/conflicts with port/);
   });
 });
 
@@ -79,8 +88,11 @@ describe("getCapabilities", () => {
     await client("secret").getCapabilities();
     expect(server.requests[0].headers.authorization).toBe("Bearer secret");
   });
-  it("maps a dead port to runtime-unreachable", async () => {
-    const dead = new BrowserRuntimeClient({ baseUrl: "http://127.0.0.1:1" });
+  it("maps a closed port to runtime-unreachable without assuming port 1 is unbound", async () => {
+    const closed = await startResettingServer();
+    await closed.close();
+    const port = Number(new URL(closed.baseUrl).port);
+    const dead = new BrowserRuntimeClient({ baseUrl: `http://127.0.0.1:${port}` });
     await expect(dead.getCapabilities()).rejects.toMatchObject({ category: "runtime-unreachable" });
   });
   it("ignores unknown page operations but keeps the known ones and the feature matrix", async () => {
@@ -397,7 +409,7 @@ describe("request", () => {
       res.write('{"protocolVersi');
     });
     const ac = new AbortController();
-    const p = client().getCapabilities(ac.signal);
+    const p = client().getCapabilities({ signal: ac.signal });
     await new Promise((r) => setTimeout(r, 50));
     ac.abort(new Error("cancelled"));
     const err = await p.catch((e: unknown) => e);

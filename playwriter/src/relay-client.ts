@@ -10,6 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pc from 'picocolors'
 import { getListeningPidsForPort, killPortProcess } from './kill-port.js'
+import { resolveNodeEntrySpawnSpec, resolveRuntimeScriptSpawnSpec } from './node-entry-launch.js'
 import {
   VERSION,
   sleep,
@@ -473,14 +474,12 @@ async function ensureRelayServerImpl(options: EnsureRelayServerOptions = {}): Pr
     }
   }
 
-  // Detect if we're running from source (.ts) or compiled (.js)
-  // This handles: tsx, vite-node, ts-node, or direct node on compiled output
-  const isRunningFromSource = __filename.endsWith('.ts')
-  const scriptPath = isRunningFromSource
-    ? path.resolve(__dirname, './start-relay-server.ts')
-    : path.resolve(__dirname, './start-relay-server.js')
+  const relayServerSpec = resolveRuntimeScriptSpawnSpec({
+    jsEntryPath: path.resolve(__dirname, './start-relay-server.js'),
+    tsEntryPath: path.resolve(__dirname, './start-relay-server.ts'),
+  })
 
-  const serverProcess = spawn(isRunningFromSource ? 'tsx' : process.execPath, [scriptPath], {
+  const serverProcess = spawn(relayServerSpec.command, relayServerSpec.args, {
     detached: true,
     stdio: 'ignore',
     env: { ...process.env, ...additionalEnv },
@@ -511,8 +510,9 @@ export type EnsureManagedRuntimeOptions = {
   host?: string
   token?: string
   dataDir?: string
-  /** Extra environment variables merged after the resolved PI_BROWSER_* values. */
+  /** Extra environment variables merged before canonical PI_BROWSER_* values. */
   env?: Record<string, string>
+  additionalEnv?: Record<string, string>
   timeoutMs?: number
 }
 
@@ -531,14 +531,14 @@ export type EnsureManagedRuntimeResult = {
 function resolveManagedRuntimeEntry(): { command: string; args: string[] } {
   const explicitPath = process.env.PI_BROWSER_RUNTIME_PATH
   if (explicitPath) {
-    return { command: process.execPath, args: [explicitPath] }
+    return resolveNodeEntrySpawnSpec({ entryPath: explicitPath })
   }
   const packageRoot = path.resolve(__dirname, '..')
   const compiledEntry = path.join(packageRoot, 'dist', 'runtime-cli.js')
   if (fs.existsSync(compiledEntry)) {
     return { command: process.execPath, args: [compiledEntry] }
   }
-  return { command: 'tsx', args: [path.join(packageRoot, 'src', 'runtime-cli.ts')] }
+  return resolveNodeEntrySpawnSpec({ entryPath: path.join(packageRoot, 'src', 'runtime-cli.ts') })
 }
 
 const pendingManagedEnsures = new Map<string, Promise<EnsureManagedRuntimeResult>>()
@@ -554,34 +554,104 @@ function managedEndpointKey({ host, port, token }: { host: string; port: number;
  * This never kills a process it does not own and never spawns for a remote
  * host: a token-protected or capability-less listener is an explicit error.
  */
+type ResolvedManagedEnsureTarget = {
+  host: string
+  port: number
+  token?: string
+  dataDir: string
+  runtimeLogPath: string
+  additionalEnv: Record<string, string>
+  httpsUrl?: string
+  logger?: { log: (...args: unknown[]) => void }
+  timeoutMs: number
+}
+
+function resolveManagedEnsureTarget(options: EnsureManagedRuntimeOptions): ResolvedManagedEnsureTarget {
+  const additionalEnv = { ...(options.env ?? {}), ...(options.additionalEnv ?? {}) }
+  const envForConfig: Record<string, string | undefined> = { ...process.env, ...additionalEnv }
+  if (options.host !== undefined) {
+    envForConfig.PI_BROWSER_HOST = options.host
+  }
+  if (options.port !== undefined) {
+    envForConfig.PI_BROWSER_PORT = String(options.port)
+  }
+  if (options.dataDir !== undefined) {
+    envForConfig.PI_BROWSER_DATA_DIR = options.dataDir
+  }
+
+  const rawHost = envForConfig.PI_BROWSER_HOST?.trim() ?? ''
+  const isHttpsHost = /^https:\/\//i.test(rawHost)
+  const baseConfig = resolveBrowserRuntimeConfig({
+    env: isHttpsHost ? { ...envForConfig, PI_BROWSER_HOST: '127.0.0.1', PI_BROWSER_PORT: undefined } : envForConfig,
+  })
+  const token =
+    options.token !== undefined
+      ? options.token || undefined
+      : additionalEnv.PI_BROWSER_TOKEN !== undefined
+        ? additionalEnv.PI_BROWSER_TOKEN || undefined
+        : baseConfig.token
+  const runtimeLogPath =
+    additionalEnv.PI_BROWSER_LOG_FILE_PATH ??
+    process.env.PI_BROWSER_LOG_FILE_PATH ??
+    path.join(baseConfig.dataDir, 'relay-server.log')
+
+  if (isHttpsHost) {
+    let url: URL
+    try {
+      url = new URL(rawHost)
+    } catch {
+      throw new Error(`Invalid PI_BROWSER_HOST URL "${rawHost}": expected a valid https:// origin`)
+    }
+    const urlPort = Number(url.port || (url.protocol === 'https:' ? '443' : '80'))
+    if (options.port !== undefined && options.port !== urlPort) {
+      throw new Error(
+        `Managed runtime port conflict: options.port (${options.port}) conflicts with port in host URL "${rawHost}" (${urlPort})`,
+      )
+    }
+    return {
+      host: rawHost,
+      port: urlPort,
+      token,
+      dataDir: baseConfig.dataDir,
+      runtimeLogPath,
+      additionalEnv,
+      httpsUrl: rawHost,
+      logger: options.logger,
+      timeoutMs: options.timeoutMs ?? 8000,
+    }
+  }
+
+  return {
+    host: baseConfig.host,
+    port: baseConfig.port,
+    token,
+    dataDir: baseConfig.dataDir,
+    runtimeLogPath,
+    additionalEnv,
+    logger: options.logger,
+    timeoutMs: options.timeoutMs ?? 8000,
+  }
+}
+
 export async function ensureManagedRuntime(
   options: EnsureManagedRuntimeOptions = {},
 ): Promise<EnsureManagedRuntimeResult> {
-  const baseConfig = resolveBrowserRuntimeConfig()
-  const host = options.host ?? baseConfig.host
-  const port = options.port ?? baseConfig.port
-  const token = options.token ?? baseConfig.token
-  const key = managedEndpointKey({ host, port, token })
+  const target = resolveManagedEnsureTarget(options)
+  const key = managedEndpointKey({ host: target.host, port: target.port, token: target.token })
 
   const pending = pendingManagedEnsures.get(key)
   if (pending) {
     return pending
   }
-  const promise = ensureManagedRuntimeImpl({ ...options, host, port, token }).finally(() => {
+  const promise = ensureManagedRuntimeImpl(target).finally(() => {
     pendingManagedEnsures.delete(key)
   })
   pendingManagedEnsures.set(key, promise)
   return promise
 }
 
-async function ensureManagedRuntimeImpl(
-  options: EnsureManagedRuntimeOptions = {},
-): Promise<EnsureManagedRuntimeResult> {
-  const { logger, port = MANAGED_RUNTIME_PORT, host = '127.0.0.1', token, dataDir, env: additionalEnv, timeoutMs = 8000 } =
-    options
-  const baseConfig = resolveBrowserRuntimeConfig()
-  const resolvedDataDir = dataDir ?? baseConfig.dataDir
-
+async function ensureManagedRuntimeImpl(target: ResolvedManagedEnsureTarget): Promise<EnsureManagedRuntimeResult> {
+  const { host, port, token, dataDir: resolvedDataDir, logger, timeoutMs } = target
   const probe = await probeManagedRuntime({ host, port, token })
 
   if (probe.state === 'ready') {
@@ -606,6 +676,12 @@ async function ensureManagedRuntimeImpl(
     )
   }
 
+  if (target.httpsUrl) {
+    throw new Error(
+      `Managed runtime at ${target.httpsUrl} is unreachable. Remote/HTTPS runtimes must be started by you; refusing to spawn a local process.`,
+    )
+  }
+
   if (!isLoopbackHost(host)) {
     throw new Error(
       `Managed runtime on ${host}:${port} is unreachable. Refusing to start a process for a non-loopback host.`,
@@ -620,16 +696,17 @@ async function ensureManagedRuntimeImpl(
     stdio: 'ignore',
     env: {
       ...process.env,
+      ...target.additionalEnv,
       PI_BROWSER_HOST: host,
       PI_BROWSER_PORT: String(port),
       PI_BROWSER_DATA_DIR: resolvedDataDir,
-      ...(token ? { PI_BROWSER_TOKEN: token } : {}),
-      ...additionalEnv,
+      PI_BROWSER_TOKEN: token ?? '',
+      PI_BROWSER_LOG_FILE_PATH: target.runtimeLogPath,
     },
   })
   serverProcess.unref()
 
-  const runtimeLogPath = path.join(resolvedDataDir, 'relay-server.log')
+  const runtimeLogPath = target.runtimeLogPath
   const startTime = Date.now()
   while (Date.now() - startTime < timeoutMs) {
     await sleep(200)

@@ -83,8 +83,11 @@ if (bundledExtensionId !== FORK_EXTENSION_ID) {
   fail(`packaged extension ID ${bundledExtensionId} is not the fork ID`)
 }
 const bundledBackground = fs.readFileSync(path.join(packageDir, 'dist', 'extension', 'background.js'), 'utf-8')
-if (!bundledBackground.includes('19989')) {
-  fail('packaged extension must target the managed runtime port 19989')
+if (
+  !/RELAY_PORT\s*=\s*19989\s*;/.test(bundledBackground) ||
+  !/RELAY_HOST\s*=\s*['"]127\.0\.0\.1['"]/.test(bundledBackground)
+) {
+  fail('packaged extension must target the managed runtime at 127.0.0.1:19989')
 }
 
 console.log(`smoke check ok: ${pkg.name}@${pkg.version}, bundled extension ${bundledExtensionId} on 19989`)

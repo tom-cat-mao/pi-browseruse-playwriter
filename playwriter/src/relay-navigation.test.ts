@@ -4,6 +4,7 @@ import WebSocket from 'ws'
 import path from 'node:path'
 import { getCdpUrl } from './utils.js'
 import {
+  getExtensionDir,
   setupTestContext,
   cleanupTestContext,
   getExtensionServiceWorker,
@@ -13,19 +14,20 @@ import {
 } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19992
-const FIXTURE_EXTENSION_PATH = path.resolve('../extension/test-fixtures/fixture-extension')
+const FIXTURE_EXTENSION_PATH = path.join(getExtensionDir(), 'test-fixtures', 'fixture-extension')
 
 describe('Relay Navigation Tests', () => {
   let testCtx: TestContext | null = null
+  let relayPort = 0
 
   beforeAll(async () => {
     testCtx = await setupTestContext({
-      port: TEST_PORT,
+      port: 0,
       tempDirPrefix: 'pw-nav-test-',
       toggleExtension: true,
       additionalExtensions: [FIXTURE_EXTENSION_PATH],
     })
+    relayPort = testCtx.port
   }, 600000)
 
   afterAll(async () => {
@@ -66,7 +68,7 @@ describe('Relay Navigation Tests', () => {
 
     const browserContext = getBrowserContext()
     const serviceWorker = await getExtensionServiceWorker(browserContext)
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const context = browser.contexts()[0]
 
     const server = await createSimpleServer({
@@ -146,7 +148,7 @@ describe('Relay Navigation Tests', () => {
       })
 
       const browser = await withTimeout({
-        promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+        promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
         timeoutMs: 5000,
         errorMessage: 'Timed out connecting over CDP for iframe test',
       })
@@ -233,7 +235,7 @@ describe('Relay Navigation Tests', () => {
       })
 
       const browser = await withTimeout({
-        promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+        promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
         timeoutMs: 5000,
         errorMessage: 'Timed out connecting over CDP for empty-src iframe test',
       })
@@ -313,7 +315,7 @@ describe('Relay Navigation Tests', () => {
       await globalThis.toggleExtensionForActiveTab()
     })
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const context = browser.contexts()[0]
 
     const pages = context.pages()
@@ -354,7 +356,7 @@ describe('Relay Navigation Tests', () => {
 
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -387,7 +389,7 @@ describe('Relay Navigation Tests', () => {
 
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -431,7 +433,7 @@ describe('Relay Navigation Tests', () => {
     await new Promise((r) => setTimeout(r, 100))
 
     for (let i = 0; i < 3; i++) {
-      const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+      const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
       const pages = browser.contexts()[0].pages()
       let iframePage
       for (const p of pages) {
@@ -481,7 +483,7 @@ describe('Relay Navigation Tests', () => {
       verbose: 1,
       disablePino: true,
       localBrowserLaunchOptions: {
-        cdpUrl: getCdpUrl({ port: TEST_PORT }),
+        cdpUrl: getCdpUrl({ port: relayPort }),
       },
     })
 
@@ -523,7 +525,7 @@ describe('Relay Navigation Tests', () => {
     await new Promise((r) => setTimeout(r, 200))
 
     // Test /json/version
-    const versionRes = await fetch(`http://127.0.0.1:${TEST_PORT}/json/version`)
+    const versionRes = await fetch(`http://127.0.0.1:${relayPort}/json/version`)
     expect(versionRes.status).toBe(200)
     const versionJson = (await versionRes.json()) as { webSocketDebuggerUrl: string }
     expect(versionJson).toMatchObject({
@@ -531,14 +533,14 @@ describe('Relay Navigation Tests', () => {
       'Protocol-Version': '1.3',
       webSocketDebuggerUrl: expect.stringContaining('ws://'),
     })
-    expect(versionJson.webSocketDebuggerUrl).toContain(`127.0.0.1:${TEST_PORT}/cdp`)
+    expect(versionJson.webSocketDebuggerUrl).toContain(`127.0.0.1:${relayPort}/cdp`)
 
     // Test /json/version/ (trailing slash)
-    const versionSlashRes = await fetch(`http://127.0.0.1:${TEST_PORT}/json/version/`)
+    const versionSlashRes = await fetch(`http://127.0.0.1:${relayPort}/json/version/`)
     expect(versionSlashRes.status).toBe(200)
 
     // Test /json/list
-    const listRes = await fetch(`http://127.0.0.1:${TEST_PORT}/json/list`)
+    const listRes = await fetch(`http://127.0.0.1:${relayPort}/json/list`)
     expect(listRes.status).toBe(200)
     const listJson = (await listRes.json()) as Array<{ url?: string }>
     expect(Array.isArray(listJson)).toBe(true)
@@ -554,13 +556,13 @@ describe('Relay Navigation Tests', () => {
     })
 
     // Test /json (alias for /json/list)
-    const jsonRes = await fetch(`http://127.0.0.1:${TEST_PORT}/json`)
+    const jsonRes = await fetch(`http://127.0.0.1:${relayPort}/json`)
     expect(jsonRes.status).toBe(200)
     const jsonData = await jsonRes.json()
     expect(Array.isArray(jsonData)).toBe(true)
 
     // Test PUT method (Chrome 66+ prefers PUT)
-    const putRes = await fetch(`http://127.0.0.1:${TEST_PORT}/json/version`, { method: 'PUT' })
+    const putRes = await fetch(`http://127.0.0.1:${relayPort}/json/version`, { method: 'PUT' })
     expect(putRes.status).toBe(200)
 
     await page.close()
@@ -582,7 +584,7 @@ describe('Relay Navigation Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 200))
 
-    const outputPath = path.join(process.cwd(), 'tmp', 'test-recording.mp4')
+    const outputPath = path.join(testCtx!.testRootDir, 'test-recording.mp4')
     if (!fs.existsSync(path.dirname(outputPath))) {
       fs.mkdirSync(path.dirname(outputPath), { recursive: true })
     }
@@ -595,7 +597,7 @@ describe('Relay Navigation Tests', () => {
       frameRate: 30,
       audio: false,
       videoBitsPerSecond: 1500000,
-      relayPort: TEST_PORT,
+      relayPort: relayPort,
     })
     expect(startResult.isRecording).toBe(true)
 
@@ -606,10 +608,10 @@ describe('Relay Navigation Tests', () => {
     await recordingPage.goBack()
     await recordingPage.waitForLoadState('domcontentloaded')
 
-    const status = await isRecording({ page: recordingPage, relayPort: TEST_PORT })
+    const status = await isRecording({ page: recordingPage, relayPort: relayPort })
     expect(status.isRecording).toBe(true)
 
-    const stopResult = await stopRecording({ page: recordingPage, relayPort: TEST_PORT })
+    const stopResult = await stopRecording({ page: recordingPage, relayPort: relayPort })
     expect(stopResult.path).toBe(outputPath)
     expect(stopResult.size).toBeGreaterThan(10000)
     expect(fs.existsSync(outputPath)).toBe(true)
@@ -673,7 +675,7 @@ describe('Relay Navigation Tests', () => {
 
       // Connect a raw WebSocket to the relay — this lets us send CDP messages
       // exactly as they appear on the wire, without Playwright adding sessionId.
-      const ws = new WebSocket(`ws://localhost:${TEST_PORT}/cdp/test-detach-raw`)
+      const ws = new WebSocket(`ws://localhost:${relayPort}/cdp/test-detach-raw`)
       await new Promise<void>((resolve, reject) => {
         ws.on('open', () => {
           resolve()
@@ -838,7 +840,7 @@ describe('Relay Navigation Tests', () => {
 
       // Verify the extension is still connected by connecting over CDP and interacting
       const browser = await withTimeout({
-        promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+        promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
         timeoutMs: 5000,
         errorMessage: 'Timed out connecting over CDP — extension likely crashed',
       })

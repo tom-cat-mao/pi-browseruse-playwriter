@@ -33,7 +33,7 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { VERSION, ALLOWED_EXTENSION_IDS, shouldAutoEnablePlaywriter } from './utils.js'
+import { VERSION, ALLOWED_EXTENSION_IDS, formatHostForUrl, isLoopbackHost, shouldAutoEnablePlaywriter } from './utils.js'
 import { createCdpLogger, type CdpLogEntry, type CdpLogger } from './cdp-log.js'
 import { RecordingRelay } from './recording-relay.js'
 import { StreamRelay } from './stream-relay.js'
@@ -132,7 +132,9 @@ const NOISY_LOG_EVENTS = new Set([
 ])
 
 export type RelayServer = {
-  close(): void
+  /** Actual bound TCP port (differs from the requested port when listening on 0). */
+  readonly port: number
+  close(): Promise<void>
   on<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]): void
   off<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]): void
 }
@@ -143,6 +145,7 @@ export async function startPlayWriterCDPRelayServer({
   token,
   logger,
   cdpLogger,
+  cloudSessionsFilePath,
   managedExecutorPoolFactory,
 }: {
   port?: number
@@ -150,9 +153,15 @@ export async function startPlayWriterCDPRelayServer({
   token?: string
   logger?: { log(...args: any[]): void; error(...args: any[]): void }
   cdpLogger?: CdpLogger
+  /** Cloud crash-recovery file; `false` disables it (tests). Defaults to legacy ~/.playwriter. */
+  cloudSessionsFilePath?: string | false
   /** Test seam / custom wiring for the managed isolated executor pool (owner C). */
   managedExecutorPoolFactory?: () => Promise<ManagedExecutorPoolContract>
 } = {}): Promise<RelayServer> {
+  const isLocalPeerAddress = (address: string | undefined): boolean => {
+    if (!address) return false
+    return isLoopbackHost(address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address)
+  }
   const emitter = new EventEmitter()
   const store = relayState.createRelayStore()
   const firefoxConnections = new Set<string>()
@@ -1356,13 +1365,6 @@ export async function startPlayWriterCDPRelayServer({
   // By rejecting any Host that isn't a known localhost value we kill DNS
   // rebinding at the root. When a valid token is provided (remote access), we
   // allow through regardless of Host since remote clients use real hostnames.
-  const ALLOWED_HOSTS = new Set([
-    'localhost',
-    '127.0.0.1',
-    '[::1]',
-    '::1',
-  ])
-
   // Parse the Host header into just the hostname, handling IPv6 brackets and
   // port suffixes. Returns null for missing or malformed values.
   function parseHostname(hostHeader: string | undefined): string | null {
@@ -1423,7 +1425,7 @@ export async function startPlayWriterCDPRelayServer({
 
   app.use('*', async (c, next) => {
     const hostname = parseHostname(c.req.header('host'))
-    if (hostname && ALLOWED_HOSTS.has(hostname)) {
+    if (hostname && isLoopbackHost(hostname)) {
       return next()
     }
     // Remote clients with a valid token are allowed regardless of Host
@@ -1449,7 +1451,7 @@ export async function startPlayWriterCDPRelayServer({
       const address = getConnInfo(c).remote.address
       const origin = c.req.header('origin') ?? ''
       const hostname = parseHostname(c.req.header('host'))
-      if ((address !== '127.0.0.1' && address !== '::1') || !hostname || !ALLOWED_HOSTS.has(hostname)) {
+      if (!isLocalPeerAddress(address) || !hostname || !isLoopbackHost(hostname)) {
         return c.text('Forbidden - Firefox handshake must be local', 403)
       }
       if (!firefoxOriginPattern.test(origin)) {
@@ -2034,7 +2036,7 @@ export async function startPlayWriterCDPRelayServer({
       // even if the server is exposed via 0.0.0.0.
       const info = getConnInfo(c)
       const remoteAddress = info.remote.address
-      const isLocalhost = remoteAddress === '127.0.0.1' || remoteAddress === '::1'
+      const isLocalhost = isLocalPeerAddress(remoteAddress)
 
       if (!isLocalhost) {
         logger?.log(pc.red(`Rejecting /extension WebSocket from remote IP: ${remoteAddress}`))
@@ -2052,7 +2054,7 @@ export async function startPlayWriterCDPRelayServer({
         if (binding) {
           firefoxTickets.delete(ticket)
         }
-        if (!hostname || !ALLOWED_HOSTS.has(hostname) || c.req.query('backend') !== 'webextension' ||
+        if (!hostname || !isLoopbackHost(hostname) || c.req.query('backend') !== 'webextension' ||
           !binding || binding.expiresAt <= Date.now() || binding.origin !== origin ||
           binding.installId !== c.req.query('installId')) {
           return c.text('Forbidden - Invalid Firefox handshake', 403)
@@ -3291,7 +3293,13 @@ export async function startPlayWriterCDPRelayServer({
   // if the relay process crashes. On startup, read the file and disconnect
   // any leftover VMs (best-effort).
 
-  const CLOUD_SESSIONS_FILE = path.join(os.homedir(), '.playwriter', 'cloud-sessions.json')
+  const CLOUD_SESSIONS_FILE =
+    cloudSessionsFilePath === false
+      ? null
+      : (cloudSessionsFilePath ?? path.join(os.homedir(), '.playwriter', 'cloud-sessions.json'))
+  // Only unlink the file on shutdown when THIS relay instance wrote it: an idle
+  // relay sharing a path must never delete another live relay's recovery state.
+  let ownsCloudSessionsFile = false
 
   interface PersistedCloudSession {
     cloudSessionId: string
@@ -3300,6 +3308,7 @@ export async function startPlayWriterCDPRelayServer({
   }
 
   function persistCloudSessions(): void {
+    if (!CLOUD_SESSIONS_FILE) return
     // Dedupe by cloudSessionId — multiple relay sessions can reference the same VM
     const seen = new Set<string>()
     const entries: PersistedCloudSession[] = []
@@ -3313,17 +3322,18 @@ export async function startPlayWriterCDPRelayServer({
       })
     }
     try {
-      const dir = path.dirname(CLOUD_SESSIONS_FILE)
-      fs.mkdirSync(dir, { recursive: true })
       if (entries.length > 0) {
+        const dir = path.dirname(CLOUD_SESSIONS_FILE)
+        fs.mkdirSync(dir, { recursive: true })
         // Atomic write: write to temp file then rename, so a crash mid-write
-        // doesn't leave corrupt JSON that blocks future cleanup.
-        const tmpFile = CLOUD_SESSIONS_FILE + '.tmp'
+        // doesn't leave corrupt JSON that blocks future cleanup. Unique tmp per process.
+        const tmpFile = `${CLOUD_SESSIONS_FILE}.${process.pid}.tmp`
         fs.writeFileSync(tmpFile, JSON.stringify(entries), { encoding: 'utf-8', mode: 0o600 })
         fs.renameSync(tmpFile, CLOUD_SESSIONS_FILE)
-      } else {
-        // No active sessions — remove file to avoid stale data
+        ownsCloudSessionsFile = true
+      } else if (ownsCloudSessionsFile) {
         try { fs.unlinkSync(CLOUD_SESSIONS_FILE) } catch { /* already gone */ }
+        ownsCloudSessionsFile = false
       }
     } catch {
       // Best-effort: don't crash relay if disk write fails
@@ -3331,6 +3341,7 @@ export async function startPlayWriterCDPRelayServer({
   }
 
   function cleanupOrphanedCloudSessions(): void {
+    if (!CLOUD_SESSIONS_FILE) return
     let raw: string
     try {
       raw = fs.readFileSync(CLOUD_SESSIONS_FILE, 'utf-8')
@@ -3434,18 +3445,24 @@ export async function startPlayWriterCDPRelayServer({
   // we'd fail with EADDRINUSE but only after killing its live VMs.
   cleanupOrphanedCloudSessions()
 
-  const wsHost = `ws://${host}:${port}`
+  const boundAddress = (server as unknown as { address(): string | { port: number } | null }).address()
+  const boundPort = typeof boundAddress === 'object' && boundAddress !== null ? boundAddress.port : port
+  const wsHost = `ws://${formatHostForUrl(host)}:${boundPort}`
   const cdpEndpoint = `${wsHost}/cdp`
   const extensionEndpoint = `${wsHost}/extension`
 
   logger?.log('CDP relay server started')
   logger?.log('Host:', host)
-  logger?.log('Port:', port)
+  logger?.log('Port:', boundPort)
   logger?.log('Extension endpoint:', extensionEndpoint)
   logger?.log('CDP endpoint:', cdpEndpoint)
 
+  let closed = false
   return {
-    close() {
+    port: boundPort,
+    close(): Promise<void> {
+      if (closed) return Promise.resolve()
+      closed = true
       const { extensions, playwrightClients } = store.getState()
 
       for (const client of playwrightClients.values()) {
@@ -3470,14 +3487,38 @@ export async function startPlayWriterCDPRelayServer({
         playwrightClients: new Map(),
       })
       managedCdpClients.clear()
-      void managedRelay.dispose().catch((error) => {
+      const disposed = managedRelay.dispose().catch((error) => {
         logger?.error('[managed-relay] dispose failed:', error)
       })
       clearInterval(cloudIdleInterval)
       cloudSessionTracking.clear()
-      persistCloudSessions() // Remove the file on graceful shutdown
-      server.close()
+      persistCloudSessions() // Remove our own cloud session file on graceful shutdown
       emitter.removeAllListeners()
+
+      const httpClosed = new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = () => {
+          if (timer) clearTimeout(timer)
+          resolve()
+        }
+        timer = setTimeout(finish, 1500)
+        timer.unref?.()
+        try {
+          server.close(() => finish())
+          if (!server.listening) finish()
+        } catch {
+          finish()
+        }
+      })
+
+      const allClosed = Promise.all([httpClosed, disposed]).then(() => undefined)
+      const deadline = new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 5000)
+        timer.unref?.()
+      })
+      return Promise.race([allClosed, deadline]).then(async () => {
+        await resolvedCdpLogger.flush().catch(() => {})
+      })
     },
     on<K extends keyof RelayServerEvents>(event: K, listener: RelayServerEvents[K]) {
       emitter.on(event, listener as (...args: unknown[]) => void)

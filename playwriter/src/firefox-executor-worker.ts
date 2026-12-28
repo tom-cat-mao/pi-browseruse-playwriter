@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import type { BrowserDomCommand, BrowserErrorCode, BrowserImage, BrowserJson, BrowserPageInfo, BrowserResultData, BrowserResponse } from './browser-protocol.js'
 import { parseBrowserDomCommand } from './browser-dom-validation.js'
 import {
+  FIREFOX_EXECUTOR_PROTOCOL_VERSION,
   MAX_FIREFOX_ASSET_COUNT,
   parseFirefoxWorkerCommand,
   validateFirefoxMessageSize,
@@ -479,7 +480,7 @@ export function startFirefoxExecutorWorker(): void {
   process.on('disconnect', () => {
     process.exit(0)
   })
-  sendMessage({ type: 'ready', protocolVersion: 1 })
+  sendMessage({ type: 'ready', protocolVersion: FIREFOX_EXECUTOR_PROTOCOL_VERSION })
 }
 
 function realmUtility(record: Record<string, unknown>): unknown {

@@ -41,6 +41,28 @@ Firefox 139+ 与 Zen 可以安装 Mozilla 已签名的
 
 ## 安装 Pi 侧
 
+### 预编译 Pi 包（通过 `pi install git:...` 安装）
+
+普通使用请安装 `pi-package` 分支上的预编译 Pi 包，无需 npm 账号、无需 pnpm，也无需在
+本地编译。前提是 maintainer 已经运行过一次仓库的 `Publish Pi package` GitHub Actions
+工作流（在 **Run workflow** 手动触发，或推送 `pi-release-*` tag 触发）并发布了该分支：
+
+```bash
+pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-package
+```
+
+如需锁定某个已发布的版本，改为安装它的 `pi-v<version>` tag：
+
+```bash
+pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<version>
+```
+
+对滚动的 `@pi-package` 分支安装，使用 `pi update --extensions` 拉取最新发布的 commit。`@pi-v<version>` tag 安装是固定版本，执行 `pi update --extensions` 也不会移动；要升级固定 tag 版本，先执行 `pi remove git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<旧版本>`，再执行 `pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<新版本>`。在本地检出目录与 git 包之间切换前，先执行 `pi remove <旧来源>`，避免同一套工具被重复加载。浏览器扩展仍需按上方扩展小节说明，从
+[GitHub Releases](https://github.com/tom-cat-mao/pi-browseruse-playwriter/releases)
+单独下载安装。
+
+### 从源码安装（开发方式）
+
 浏览器安装包不会安装 Pi 包与 runtime，两者需要单独安装。在源码检出目录（要求
 Node >= 20、pnpm `10.18.1`、Bun）执行：
 
@@ -50,8 +72,26 @@ pnpm --filter @tom-cat/pi-browser-runtime build
 pi install ./pi
 ```
 
-目前没有 npm 发布，Pi 包直接从这个检出目录安装。runtime 不需要手动守护：Pi 在首次
+目前没有 npm 发布，开发时从该检出目录安装 Pi 包。执行 `pi install ./pi` 后，不要移动
+或删除该源码目录，因为 Pi 会从该路径加载包与 runtime。runtime 不需要手动守护：Pi 在首次
 调用工具时自动拉起，`/browser-status` 可查看连通性、能力与已连接的 profile。
+
+### 自定义本地 runtime 端点
+
+默认 runtime 监听 `127.0.0.1:19989`，数据目录为 `~/.pi-browser-use`。`PI_BROWSER_HOST`
+（裸 host 或 `http://` URL——以 URL 中的端口为准，与 `PI_BROWSER_PORT` 冲突时报错；
+非回环地址或 `https://` URL 视为外部 runtime，不会在本机自动拉起）、`PI_BROWSER_PORT`、
+`PI_BROWSER_TOKEN`（扩展侧通过扩展 `storage.local` 中的 `piBrowserToken` 配对）与
+`PI_BROWSER_DATA_DIR` 对 Pi 和 runtime 均生效。
+
+浏览器扩展读不到 Pi 的环境变量：端点在**构建时**固化。fork 开发构建——Chrome
+（`pnpm --filter mcp-extension build`）与 Firefox
+（`pnpm --filter mcp-extension build:firefox`）——都读取 loopback `PI_BROWSER_HOST`
+（裸 host）与 `PI_BROWSER_PORT`（默认 `19989`），fork 构建忽略旧的 `PLAYWRITER_PORT`。
+使用非默认本地端口时，需用同一组 `PI_BROWSER_*` 重新构建对应的 unpacked 扩展并在浏览器中加载。
+
+GitHub Releases 上的正式 ZIP/XPI 固定编译为默认 `127.0.0.1:19989`（fork 扩展 ID 固定），
+防止开发机环境变量污染发布包；请在使用 release 包时保持默认端口，或改用自行构建的扩展。
 
 ## 能力概览
 

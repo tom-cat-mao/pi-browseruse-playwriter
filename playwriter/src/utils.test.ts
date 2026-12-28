@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { BROWSER_RUNTIME_PORT } from './browser-protocol.js'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import {
@@ -26,6 +27,7 @@ describe('resolveBrowserRuntimeConfig', () => {
       cdpLogFilePath: path.join(os.homedir(), '.pi-browser-use', 'cdp.jsonl'),
     })
     expect(DEFAULT_BROWSER_RUNTIME_PORT).toBe(19989)
+    expect(DEFAULT_BROWSER_RUNTIME_PORT).toBe(BROWSER_RUNTIME_PORT)
   })
 
   it('reads PI_BROWSER_* overrides', () => {
@@ -56,11 +58,42 @@ describe('resolveBrowserRuntimeConfig', () => {
   })
 
   it('rejects invalid ports instead of silently falling back', () => {
-    for (const value of ['0', '-1', '65536', '19989.5', 'not-a-port', ' ']) {
+    for (const value of ['0', '-1', '65536', '19989.5', 'not-a-port', ' ', '0x10', '19989 ']) {
       expect(() => resolveBrowserRuntimeConfig({ env: { PI_BROWSER_PORT: value } })).toThrow(/Invalid PI_BROWSER_PORT/)
     }
     expect(resolveBrowserRuntimeConfig({ env: { PI_BROWSER_PORT: '1' } }).port).toBe(1)
     expect(resolveBrowserRuntimeConfig({ env: { PI_BROWSER_PORT: '65535' } }).port).toBe(65535)
+  })
+
+  it('parses full http URLs and bracketed IPv6 hosts into bind host and port', () => {
+    expect(resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'http://127.0.0.1:21000' } })).toMatchObject({
+      host: '127.0.0.1',
+      port: 21000,
+    })
+    expect(resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'http://[::1]:21001' } })).toMatchObject({
+      host: '::1',
+      port: 21001,
+    })
+    expect(resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: '[::1]', PI_BROWSER_PORT: '21002' } })).toMatchObject({
+      host: '::1',
+      port: 21002,
+    })
+    expect(
+      resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'http://127.0.0.1:21000', PI_BROWSER_PORT: '21000' } }).port,
+    ).toBe(21000)
+  })
+
+  it('rejects conflicting URL ports and non-HTTP or non-origin URLs for the local listener', () => {
+    expect(() =>
+      resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'http://127.0.0.1:21000', PI_BROWSER_PORT: '21001' } }),
+    ).toThrow(/conflicts with port/)
+    expect(() => resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'https://127.0.0.1:21000' } })).toThrow(/plain HTTP/)
+    expect(() => resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'http://user:pw@127.0.0.1:21000' } })).toThrow(
+      /without credentials/,
+    )
+    expect(() => resolveBrowserRuntimeConfig({ env: { PI_BROWSER_HOST: 'http://127.0.0.1:21000/api' } })).toThrow(
+      /without credentials, path/,
+    )
   })
 })
 
@@ -70,6 +103,12 @@ describe('isLoopbackHost', () => {
     expect(isLoopbackHost('127.0.0.2')).toBe(true)
     expect(isLoopbackHost('localhost')).toBe(true)
     expect(isLoopbackHost('::1')).toBe(true)
+    expect(isLoopbackHost('[::1]')).toBe(true)
+    expect(isLoopbackHost('http://127.0.0.2:19989')).toBe(true)
+    expect(isLoopbackHost('127.evil.com')).toBe(false)
+    expect(isLoopbackHost('127.0.0.1.evil.com')).toBe(false)
+    expect(isLoopbackHost('127.0.0.256')).toBe(false)
+    expect(isLoopbackHost('http://127.evil.com:19989')).toBe(false)
     expect(isLoopbackHost('0.0.0.0')).toBe(false)
     expect(isLoopbackHost('192.168.1.10')).toBe(false)
     expect(isLoopbackHost('runtime.example.com')).toBe(false)
@@ -103,6 +142,14 @@ describe('relay url helpers', () => {
       httpBaseUrl: 'https://machine.traforo.dev',
       wsBaseUrl: 'wss://machine.traforo.dev',
     })
+  })
+
+  it('brackets bare IPv6 hosts when building relay URLs', () => {
+    expect(parseRelayHost('::1', 19989)).toEqual({
+      httpBaseUrl: 'http://[::1]:19989',
+      wsBaseUrl: 'ws://[::1]:19989',
+    })
+    expect(parseRelayHost('[::1]', 19989).wsBaseUrl).toBe('ws://[::1]:19989')
   })
 
   it('builds a managed cdp url with port and token', () => {

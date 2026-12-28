@@ -626,42 +626,52 @@ function httpGet({ port, path, host }: { port: number; path: string; host: strin
 }
 
 describe('Host header validation (DNS rebinding protection)', () => {
-  let server: { close(): void } | null = null
-  const TEST_PORT = 19996
+  let server: { port: number; close(): Promise<void> } | null = null
+  let boundPort = 0
 
   beforeAll(async () => {
     const { startPlayWriterCDPRelayServer } = await import('./cdp-relay.js')
-    server = await startPlayWriterCDPRelayServer({ port: TEST_PORT })
+    server = await startPlayWriterCDPRelayServer({
+      port: 0,
+      cdpLogger: { log() {}, async flush() {}, logFilePath: '' },
+      cloudSessionsFilePath: false,
+    })
+    boundPort = server.port
   })
 
   afterAll(async () => {
-    server?.close()
+    await server?.close()
     server = null
   })
 
   test('rejects requests with non-localhost Host header', async () => {
     // DNS rebinding: evil.com resolves to 127.0.0.1
-    const res = await httpGet({ port: TEST_PORT, path: '/', host: 'evil.com' })
+    const res = await httpGet({ port: boundPort, path: '/', host: 'evil.com' })
     expect(res.status).toBe(403)
     expect(res.body).toContain('Invalid Host header')
 
     // With port suffix
-    const res2 = await httpGet({ port: TEST_PORT, path: '/version', host: 'evil.com:19996' })
+    const res2 = await httpGet({ port: boundPort, path: '/version', host: `evil.com:${boundPort}` })
     expect(res2.status).toBe(403)
+
+    // A domain starting with 127. is a DNS name, not a loopback IP literal.
+    const res3 = await httpGet({ port: boundPort, path: '/', host: `127.evil.com:${boundPort}` })
+    expect(res3.status).toBe(403)
   })
 
   test('allows requests with localhost Host headers', async () => {
     const localhostVariants = [
-      `localhost:${TEST_PORT}`,
-      `127.0.0.1:${TEST_PORT}`,
-      `[::1]:${TEST_PORT}`,
+      `localhost:${boundPort}`,
+      `127.0.0.1:${boundPort}`,
+      `127.0.0.2:${boundPort}`,
+      `[::1]:${boundPort}`,
       'localhost',
       '127.0.0.1',
       'LOCALHOST',
     ]
 
     for (const hostValue of localhostVariants) {
-      const res = await httpGet({ port: TEST_PORT, path: '/', host: hostValue })
+      const res = await httpGet({ port: boundPort, path: '/', host: hostValue })
       expect(res.status, `Expected 200 for Host: ${hostValue}`).toBe(200)
     }
   })

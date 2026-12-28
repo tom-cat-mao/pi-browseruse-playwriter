@@ -22,15 +22,16 @@ import {
 } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19993
 
 // --- CDP Session Tests ---
 
 describe('CDP Session Tests', () => {
   let testCtx: TestContext | null = null
+  let relayPort = 0
 
   beforeAll(async () => {
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-cdp-test-', toggleExtension: true })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-cdp-test-', toggleExtension: true })
+    relayPort = testCtx.port
 
     const serviceWorker = await getExtensionServiceWorker(testCtx.browserContext)
     await serviceWorker.evaluate(async () => {
@@ -63,7 +64,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page })
     const dbg = new Debugger({ cdp: cdpSession })
 
@@ -132,7 +133,7 @@ describe('CDP Session Tests', () => {
     await new Promise((r) => setTimeout(r, 100))
 
     const executor = new PlaywrightExecutor({
-      cdpConfig: { port: TEST_PORT },
+      cdpConfig: { port: relayPort },
       logger: {
         log: () => {},
         error: () => {},
@@ -166,7 +167,7 @@ describe('CDP Session Tests', () => {
       `,
     )
     const executor = new PlaywrightExecutor({
-      cdpConfig: { port: TEST_PORT },
+      cdpConfig: { port: relayPort },
       cwd,
       logger: {
         log: () => {},
@@ -207,14 +208,14 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().startsWith('about:'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
     const dbg = new Debugger({ cdp: cdpSession })
 
@@ -250,7 +251,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page })
     const dbg = new Debugger({ cdp: cdpSession })
 
@@ -287,7 +288,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page })
     const dbg = new Debugger({ cdp: cdpSession })
 
@@ -357,7 +358,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page })
     await cdpSession.send('Profiler.enable')
     await cdpSession.send('Profiler.start')
@@ -411,14 +412,14 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
 
     const initialTargets = await cdpSession.send('Target.getTargets')
@@ -469,14 +470,14 @@ describe('CDP Session Tests', () => {
 
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
 
     const { targetInfos } = await cdpSession.send('Target.getTargets')
@@ -524,14 +525,14 @@ describe('CDP Session Tests', () => {
     await page.goto('https://example.org/', { waitUntil: 'domcontentloaded' })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.org'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
 
     const evalResult = await cdpSession.send('Runtime.evaluate', {
@@ -559,14 +560,14 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
 
     const initialEvalResult = await cdpSession.send('Runtime.evaluate', {
@@ -614,14 +615,14 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
     const dbg = new Debugger({ cdp: cdpSession })
 
@@ -694,7 +695,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     let cdpPage
     for (const p of browser.contexts()[0].pages()) {
       const html = await p.content()
@@ -705,7 +706,7 @@ describe('CDP Session Tests', () => {
     }
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
     const dbg = new Debugger({ cdp: cdpSession })
 
@@ -763,7 +764,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -807,14 +808,14 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
     const editor = new Editor({ cdp: cdpSession })
 
@@ -877,14 +878,14 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
     const editor = new Editor({ cdp: cdpSession })
 
@@ -985,7 +986,7 @@ describe('CDP Session Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 500))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const pages = browser.contexts()[0].pages()
     const cdpPage = pages.find((p) => p.url().startsWith('about:'))
     expect(cdpPage).toBeDefined()
@@ -997,7 +998,7 @@ describe('CDP Session Tests', () => {
     const hasBippyBefore = await cdpPage!.evaluate(() => !!globalThis.__bippy)
     expect(hasBippyBefore).toBe(false)
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
 
     const { getReactSource, getReactComponentInfo } = await import('./react-source.js')
@@ -1053,9 +1054,11 @@ describe('CDP Session Tests', () => {
 
 describe('Service Worker Target Tests', () => {
   let testCtx: TestContext | null = null
+  let relayPort = 0
 
   beforeAll(async () => {
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-sw-test-', toggleExtension: true })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-sw-test-', toggleExtension: true })
+    relayPort = testCtx.port
   }, 600000)
 
   afterAll(async () => {
@@ -1081,7 +1084,7 @@ describe('Service Worker Target Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 500))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const context = browser.contexts()[0]
 
     const pages = context.pages()
@@ -1116,14 +1119,14 @@ describe('Service Worker Target Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
       .find((p) => p.url().includes('example.com'))
     expect(cdpPage).toBeDefined()
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
     const cdpSession = await getCDPSessionForPage({ page: cdpPage! })
 
     await cdpSession.send('Network.disable')
@@ -1188,7 +1191,7 @@ describe('Service Worker Target Tests', () => {
       })
 
       browser = await withTimeout({
-        promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+        promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
         timeoutMs: 5000,
         errorMessage: 'connectOverCDP timed out',
       })
@@ -1267,14 +1270,16 @@ describe('Service Worker Target Tests', () => {
 
 describe('Auto-enable Tests', () => {
   let testCtx: TestContext | null = null
+  let relayPort = 0
   let client: Awaited<ReturnType<typeof createMCPClient>>['client']
   let cleanup: (() => Promise<void>) | null = null
 
   beforeAll(async () => {
     process.env.PLAYWRITER_AUTO_ENABLE = '1'
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-auto-test-' })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-auto-test-' })
+    relayPort = testCtx.port
 
-    const result = await createMCPClient({ port: TEST_PORT })
+    const result = await createMCPClient({ port: relayPort })
     client = result.client
     cleanup = result.cleanup
 
@@ -1315,7 +1320,7 @@ describe('Auto-enable Tests', () => {
 
     const previousAutoEnable = process.env.PLAYWRITER_AUTO_ENABLE
     delete process.env.PLAYWRITER_AUTO_ENABLE
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })).finally(() => {
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort })).finally(() => {
       if (previousAutoEnable === undefined) {
         delete process.env.PLAYWRITER_AUTO_ENABLE
         return

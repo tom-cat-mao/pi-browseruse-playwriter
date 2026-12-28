@@ -14,17 +14,18 @@ import { screenshotWithAccessibilityLabels } from './aria-snapshot.js'
 import { setupTestContext, cleanupTestContext, getExtensionServiceWorker, type TestContext, js } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19991
 
 describe('Snapshot & Screenshot Tests', () => {
   let client: Awaited<ReturnType<typeof createMCPClient>>['client']
   let cleanup: (() => Promise<void>) | null = null
   let testCtx: TestContext | null = null
+  let relayPort = 0
 
   beforeAll(async () => {
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-snap-test-', toggleExtension: true })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-snap-test-', toggleExtension: true })
+    relayPort = testCtx.port
 
-    const result = await createMCPClient({ port: TEST_PORT })
+    const result = await createMCPClient({ port: relayPort })
     client = result.client
     cleanup = result.cleanup
   }, 600000)
@@ -62,7 +63,7 @@ describe('Snapshot & Screenshot Tests', () => {
     }
     testCtx!.relayServer.on('cdp:command', commandHandler)
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -159,7 +160,7 @@ describe('Snapshot & Screenshot Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -238,7 +239,7 @@ describe('Snapshot & Screenshot Tests', () => {
     }
     testCtx!.relayServer.on('cdp:command', commandHandler)
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     let cdpPage
     for (const p of browser.contexts()[0].pages()) {
       const html = await p.content()
@@ -526,7 +527,7 @@ describe('Snapshot & Screenshot Tests', () => {
 
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -609,7 +610,7 @@ describe('Snapshot & Screenshot Tests', () => {
 
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -657,7 +658,7 @@ describe('Snapshot & Screenshot Tests', () => {
     })
     await new Promise((r) => setTimeout(r, 400))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     let cdpPage
     for (const p of browser.contexts()[0].pages()) {
       const html = await p.content()
@@ -802,7 +803,7 @@ describe('Snapshot & Screenshot Tests', () => {
       })
     }
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
 
     const withTimeout = async <T>(label: string, task: () => Promise<T>, timeoutMs: number): Promise<T> => {
       let timeoutId: NodeJS.Timeout | null = null
@@ -821,7 +822,7 @@ describe('Snapshot & Screenshot Tests', () => {
       }
     }
 
-    const wsUrl = getCdpUrl({ port: TEST_PORT })
+    const wsUrl = getCdpUrl({ port: relayPort })
 
     for (const { name, url, page } of pages) {
       console.log(`[labels] start ${name}`)

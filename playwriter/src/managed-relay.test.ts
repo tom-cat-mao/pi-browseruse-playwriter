@@ -16,7 +16,6 @@
  */
 import { afterEach, describe, expect, test } from 'vitest'
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 import url from 'node:url'
 import WebSocket from 'ws'
@@ -104,21 +103,6 @@ function firefoxInventory({
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-async function getFreePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer()
-    server.unref()
-    server.on('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => {
-        resolve(port)
-      })
-    })
-  })
-}
 
 async function waitForCondition(
   predicate: () => boolean,
@@ -710,32 +694,33 @@ async function startRelay({
   token?: string
   poolFactory?: () => Promise<ManagedExecutorPoolContract>
 } = {}): Promise<RelayHandle> {
-  const port = await getFreePort()
   const logs: string[] = []
   const errors: string[] = []
   const server = await startPlayWriterCDPRelayServer({
-    port,
+    port: 0,
     logger: {
       log: (...args: unknown[]) => {
-        logs.push(args.map((arg) => String(arg)).join(' '))
+        logs.push(args.map((arg) => {
+          return String(arg)
+        }).join(' '))
       },
       error: (...args: unknown[]) => {
-        errors.push(args.map((arg) => String(arg)).join(' '))
+        errors.push(args.map((arg) => {
+          return String(arg)
+        }).join(' '))
       },
     },
     cdpLogger: nullCdpLogger,
+    cloudSessionsFilePath: false,
     token,
     managedExecutorPoolFactory: poolFactory,
   })
   return {
-    port,
+    port: server.port,
     logs,
     errors,
     close: async () => {
-      server.close()
-      await new Promise((resolve) => {
-        setTimeout(resolve, 20)
-      })
+      await server.close()
     },
   }
 }

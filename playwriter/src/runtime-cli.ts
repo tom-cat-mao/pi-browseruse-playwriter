@@ -63,6 +63,7 @@ export async function startRuntimeServer() {
       token: config.token,
       logger,
       cdpLogger,
+      cloudSessionsFilePath: path.join(config.dataDir, 'cloud-sessions.json'),
     })
   } catch (error: unknown) {
     const errWithCode = error as NodeJS.ErrnoException
@@ -94,8 +95,11 @@ export async function startRuntimeServer() {
   console.log('CDP logs are being written to:', cdpLogger.logFilePath)
   console.log('Data directory:', path.resolve(config.dataDir))
 
+  let shuttingDown = false
   const shutdown = async () => {
-    server.close()
+    if (shuttingDown) return
+    shuttingDown = true
+    await server.close()
     await logger.flush()
     await cdpLogger.flush()
     process.exit(0)

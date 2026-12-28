@@ -13,13 +13,12 @@ import { parseRecording, projectThinEvent } from './action-recorder.js'
 import { setupTestContext, cleanupTestContext, getExtensionServiceWorker, type TestContext } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19997
-const SERVER_URL = `http://127.0.0.1:${TEST_PORT}`
-
 const jsonHeaders = { 'Content-Type': 'application/json' }
 
 describe('action recording', () => {
   let testCtx: TestContext | null = null
+  let relayPort = 0
+  let serverUrl = ''
   let recordingsDir: string | null = null
 
   beforeAll(async () => {
@@ -28,7 +27,9 @@ describe('action recording', () => {
     // The relay runs in-process, so the env var is read by getRecordingsDir().
     recordingsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-recordings-test-'))
     process.env.PLAYWRITER_RECORDINGS_DIR = recordingsDir
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-record-test-', toggleExtension: true })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-record-test-', toggleExtension: true })
+    relayPort = testCtx.port
+    serverUrl = `http://127.0.0.1:${testCtx.port}`
   }, 600000)
 
   afterAll(async () => {
@@ -53,7 +54,7 @@ describe('action recording', () => {
     await new Promise((r) => setTimeout(r, 200))
 
     // create an executor session on the relay
-    const sessionResponse = await fetch(`${SERVER_URL}/cli/session/new`, {
+    const sessionResponse = await fetch(`${serverUrl}/cli/session/new`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({}),
@@ -62,7 +63,7 @@ describe('action recording', () => {
     expect(session.id).toBeTruthy()
 
     // start recording
-    const startResponse = await fetch(`${SERVER_URL}/recorder/start`, {
+    const startResponse = await fetch(`${serverUrl}/recorder/start`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({ sessionId: session.id }),
@@ -72,7 +73,7 @@ describe('action recording', () => {
     expect(start.recordingId).toBeTruthy()
 
     // starting again on the same session must fail with 409 Conflict
-    const duplicateResponse = await fetch(`${SERVER_URL}/recorder/start`, {
+    const duplicateResponse = await fetch(`${serverUrl}/recorder/start`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({ sessionId: session.id }),
@@ -80,7 +81,7 @@ describe('action recording', () => {
     expect(duplicateResponse.status).toBe(409)
 
     // inject a form and interact via trusted CDP input like a real user
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPage = browser
       .contexts()[0]
       .pages()
@@ -125,13 +126,13 @@ describe('action recording', () => {
     await new Promise((r) => setTimeout(r, 3000))
 
     // status shows the active recording
-    const statusResponse = await fetch(`${SERVER_URL}/recorder/status`)
+    const statusResponse = await fetch(`${serverUrl}/recorder/status`)
     const status = (await statusResponse.json()) as { recordings: Array<{ recordingId: string; sessionId: string }> }
     expect(status.recordings).toHaveLength(1)
     expect(status.recordings[0].sessionId).toBe(session.id)
 
     // stop recording
-    const stopResponse = await fetch(`${SERVER_URL}/recorder/stop`, {
+    const stopResponse = await fetch(`${serverUrl}/recorder/stop`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({}),
@@ -187,7 +188,7 @@ describe('action recording', () => {
     expect(typeof thinFetch.responseBodySize).toBe('number')
 
     // stopping again → 404, no active recording
-    const stopAgainResponse = await fetch(`${SERVER_URL}/recorder/stop`, {
+    const stopAgainResponse = await fetch(`${serverUrl}/recorder/stop`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({}),
@@ -195,7 +196,7 @@ describe('action recording', () => {
     expect(stopAgainResponse.status).toBe(404)
 
     // events are also served over HTTP for remote relays
-    const eventsResponse = await fetch(`${SERVER_URL}/recorder/events/${start.recordingId}`)
+    const eventsResponse = await fetch(`${serverUrl}/recorder/events/${start.recordingId}`)
     expect(eventsResponse.status).toBe(200)
     const remoteEvents = parseRecording(await eventsResponse.text())
     expect(remoteEvents.length).toBe(stop.eventCount)
@@ -203,7 +204,7 @@ describe('action recording', () => {
     // ── second recording on the same session must record actions again ──
     // (regression test for the fork fix: re-enabling the recorder used to
     // leave the cached server recorder in mode 'none')
-    const start2Response = await fetch(`${SERVER_URL}/recorder/start`, {
+    const start2Response = await fetch(`${serverUrl}/recorder/start`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({ sessionId: session.id }),
@@ -215,7 +216,7 @@ describe('action recording', () => {
     await clickAt('#submit-btn')
     await new Promise((r) => setTimeout(r, 2000))
 
-    const stop2Response = await fetch(`${SERVER_URL}/recorder/stop`, {
+    const stop2Response = await fetch(`${serverUrl}/recorder/stop`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({}),
@@ -231,7 +232,7 @@ describe('action recording', () => {
     `)
 
     // SPA pushState mid-fill must stay one action with the final text
-    const start3Response = await fetch(`${SERVER_URL}/recorder/start`, {
+    const start3Response = await fetch(`${serverUrl}/recorder/start`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({ sessionId: session.id }),
@@ -252,7 +253,7 @@ describe('action recording', () => {
     await new Promise((r) => setTimeout(r, 50))
     await cdp.send('Input.insertText', { text: 'c' })
     await new Promise((r) => setTimeout(r, 1500))
-    const stop3Response = await fetch(`${SERVER_URL}/recorder/stop`, {
+    const stop3Response = await fetch(`${serverUrl}/recorder/stop`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({}),
@@ -278,7 +279,7 @@ describe('action recording', () => {
     })
     await new Promise((r) => setTimeout(r, 200))
 
-    const sessionResponse = await fetch(`${SERVER_URL}/cli/session/new`, {
+    const sessionResponse = await fetch(`${serverUrl}/cli/session/new`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({}),
@@ -286,7 +287,7 @@ describe('action recording', () => {
     const session = (await sessionResponse.json()) as { id: string }
     expect(session.id).toBeTruthy()
 
-    const startResponse = await fetch(`${SERVER_URL}/recorder/start`, {
+    const startResponse = await fetch(`${serverUrl}/recorder/start`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({ sessionId: session.id }),
@@ -294,7 +295,7 @@ describe('action recording', () => {
     const start = (await startResponse.json()) as { recordingId: string; error?: string }
     expect(start.error).toBeUndefined()
 
-    const extraBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const extraBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const extraContext = extraBrowser.contexts()[0]
     expect(extraContext).toBeDefined()
     await extraContext._enableRecorder({
@@ -322,7 +323,7 @@ describe('action recording', () => {
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
     await new Promise((r) => setTimeout(r, 1500))
 
-    const stopResponse = await fetch(`${SERVER_URL}/recorder/stop`, {
+    const stopResponse = await fetch(`${serverUrl}/recorder/stop`, {
       method: 'POST',
       headers: jsonHeaders,
       body: JSON.stringify({ recordingId: start.recordingId }),

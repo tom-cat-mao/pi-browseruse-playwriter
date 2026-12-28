@@ -3,13 +3,14 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import url from 'node:url'
-import type {
-  BrowserDomRequest,
-  BrowserErrorCode,
-  BrowserRequest,
-  BrowserResponse,
-  BrowserTab,
-  ManagedCancelReason,
+import {
+  MANAGED_MAX_TIMEOUT_MS,
+  type BrowserDomRequest,
+  type BrowserErrorCode,
+  type BrowserRequest,
+  type BrowserResponse,
+  type BrowserTab,
+  type ManagedCancelReason,
 } from './browser-protocol.js'
 import { ManagedCancellation } from './managed-executor-pool.js'
 import { errorMessage } from './managed-executor-protocol.js'
@@ -506,12 +507,24 @@ function validateExecution(execution: FirefoxExecution): BrowserResponse | null 
   if (tab.state !== 'ready') {
     return reject({ code: tab.state === 'released' ? 'resource-released' : 'profile-disconnected', message: `Firefox tab is ${tab.state}` })
   }
-  const timeoutMs = request.timeoutMs ?? 30_000
-  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120_000) {
-    return reject({ code: 'invalid-request', message: 'Firefox execution timeout must be between 1 and 120000 ms' })
+  const timeoutError = validateFirefoxExecutionTimeout({ timeoutMs: request.timeoutMs })
+  if (timeoutError) {
+    return reject({ code: 'invalid-request', message: timeoutError })
   }
   if (request.cwd && !path.isAbsolute(request.cwd)) {
     return reject({ code: 'invalid-request', message: 'Firefox execution cwd must be an absolute path' })
+  }
+  return null
+}
+
+export function validateFirefoxExecutionTimeout({
+  timeoutMs: requestedTimeoutMs,
+}: {
+  timeoutMs?: number
+}): string | null {
+  const timeoutMs = requestedTimeoutMs ?? 30_000
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MANAGED_MAX_TIMEOUT_MS) {
+    return `Firefox execution timeout must be between 1 and ${MANAGED_MAX_TIMEOUT_MS} ms`
   }
   return null
 }

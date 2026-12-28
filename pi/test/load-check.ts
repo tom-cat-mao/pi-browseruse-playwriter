@@ -7,6 +7,7 @@
  *   jiti ./test/load-check.ts  (with jiti in PATH)
  */
 import { createJiti } from "jiti";
+import { FLEET_TOOL_NAMES } from "../extensions/index.ts";
 
 const jiti = createJiti(import.meta.url);
 
@@ -46,12 +47,7 @@ for (const t of tools.sort((a, b) => a.name.localeCompare(b.name))) {
 console.log(`commands (${commands.length}): ${commands.join(", ")}`);
 console.log(`events: ${events.join(", ")}`);
 
-const expected = [
-  "browser",
-  "browser_profiles", "browser_groups", "browser_tabs", "browser_navigate", "browser_snapshot",
-  "browser_extract", "browser_click", "browser_fill", "browser_fill_form", "browser_evaluate", "browser_screenshot",
-  "browser_network", "browser_logs", "browser_execute",
-];
+const expected = ["browser", ...FLEET_TOOL_NAMES];
 const missing = expected.filter((n) => !tools.some((t) => t.name === n));
 const forbidden = tools.filter((t) => t.name === "browser_save_as_pdf").map((t) => t.name);
 if (

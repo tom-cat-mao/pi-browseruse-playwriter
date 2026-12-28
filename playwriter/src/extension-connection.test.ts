@@ -9,17 +9,18 @@ import { setupTestContext, cleanupTestContext, getExtensionServiceWorker, type T
 import { getExtensionsStatus } from './relay-client.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19990
 
 describe('Extension Connection Tests', () => {
   let client: Awaited<ReturnType<typeof createMCPClient>>['client']
   let cleanup: (() => Promise<void>) | null = null
   let testCtx: TestContext | null = null
+  let relayPort = 0
 
   beforeAll(async () => {
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-conn-test-', toggleExtension: true })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-conn-test-', toggleExtension: true })
+    relayPort = testCtx.port
 
-    const result = await createMCPClient({ port: TEST_PORT })
+    const result = await createMCPClient({ port: relayPort })
     client = result.client
     cleanup = result.cleanup
   }, 600000)
@@ -53,7 +54,7 @@ describe('Extension Connection Tests', () => {
     expect(result.isConnected).toBe(true)
 
     // 3. Verify we can connect via direct CDP and see the page
-    let directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    let directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     let contexts = directBrowser.contexts()
     let pages = contexts[0].pages()
 
@@ -73,7 +74,7 @@ describe('Extension Connection Tests', () => {
     expect(resultDisabled.isConnected).toBe(false)
 
     // 5. Connect again - page should NOT be visible
-    directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     contexts = directBrowser.contexts()
     pages = contexts[0].pages()
 
@@ -89,7 +90,7 @@ describe('Extension Connection Tests', () => {
     expect(resultEnabled.isConnected).toBe(true)
 
     // 7. Verify page is back
-    directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     await new Promise((r) => setTimeout(r, 100))
 
     contexts = directBrowser.contexts()
@@ -113,7 +114,7 @@ describe('Extension Connection Tests', () => {
     const browserContext = getBrowserContext()
     const serviceWorker = await getExtensionServiceWorker(browserContext)
 
-    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     await new Promise((r) => setTimeout(r, 100))
 
     // 1. Create a new page
@@ -193,7 +194,7 @@ describe('Extension Connection Tests', () => {
     })
 
     // 3. Connect via CDP
-    const cdpUrl = getCdpUrl({ port: TEST_PORT })
+    const cdpUrl = getCdpUrl({ port: relayPort })
     const directBrowser = await chromium.connectOverCDP(cdpUrl)
     const connectedPage = directBrowser
       .contexts()[0]
@@ -275,7 +276,7 @@ describe('Extension Connection Tests', () => {
     expect(targetIds.idA).not.toBe(targetIds.idB)
 
     // Verify independent connections
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
 
     const pages = browser.contexts()[0].pages()
 
@@ -443,7 +444,7 @@ describe('Extension Connection Tests', () => {
       await globalThis.toggleExtensionForActiveTab()
     })
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     await new Promise((r) => setTimeout(r, 100))
 
     const cdpPage = browser
@@ -684,7 +685,7 @@ describe('Extension Connection Tests', () => {
     expect(enableResult.isConnected).toBe(true)
 
     const secondUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pw-conn-second-'))
-    const extensionPath = path.resolve(process.cwd(), '../extension', `dist-${TEST_PORT}`)
+    const extensionPath = testCtx!.extensionPath
     const secondContext = await chromium.launchPersistentContext(secondUserDataDir, {
       channel: 'chromium',
       headless: !process.env.HEADFUL,
@@ -700,7 +701,7 @@ describe('Extension Connection Tests', () => {
         await new Promise((resolve) => {
           setTimeout(resolve, 1000)
         })
-        const statuses = await getExtensionsStatus(TEST_PORT)
+        const statuses = await getExtensionsStatus(relayPort)
         statusSnapshots.push({
           keys: statuses.map((status) => {
             return status.stableKey || status.extensionId
@@ -763,7 +764,7 @@ describe('Extension Connection Tests', () => {
 
     await new Promise((r) => setTimeout(r, 100))
 
-    const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const cdpPages = browser.contexts()[0].pages()
     const testPage = cdpPages.find((p) => p.url().includes('sw-test'))
 
@@ -789,7 +790,7 @@ describe('Extension Connection Tests', () => {
     })
 
     for (let i = 0; i < 5; i++) {
-      const browser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+      const browser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
       const cdpPages = browser.contexts()[0].pages()
       const testPage = cdpPages.find((p) => p.url().includes('repeated-test'))
 
@@ -829,7 +830,7 @@ describe('Extension Connection Tests', () => {
             `,
         },
       }),
-      chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+      chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
     ])
 
     const mcpOutput = (mcpResult as any).content[0].text
