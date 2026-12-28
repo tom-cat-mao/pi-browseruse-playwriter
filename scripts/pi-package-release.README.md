@@ -23,10 +23,19 @@ Or pin a specific release tag (`pi-v<version>`, for example `pi-v__PI_VERSION__`
 pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v__PI_VERSION__
 ```
 
-Update to the latest version published on that branch/tag with:
+Update a rolling `pi-package` branch install to the latest published commit with:
 
 ```bash
 pi update --extensions
+```
+
+A tag install (`@pi-v<version>`) is pinned to that tag and does not move when you run
+`pi update --extensions`. To upgrade a pinned tag install, remove the old tag and
+install the new tag:
+
+```bash
+pi remove git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<old-version>
+pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<new-version>
 ```
 
 If you previously installed this package from a local checkout or a different git

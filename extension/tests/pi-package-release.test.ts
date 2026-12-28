@@ -86,7 +86,19 @@ function createFixtureRepo(): string {
     path.join(root, 'playwriter/dist/left-out.test.js'),
     "import { test } from 'vitest';\ntest('noop', () => {});\n",
   )
-  fs.mkdirSync(path.join(root, 'playwright/packages/playwright-core/lib'), { recursive: true })
+  const playwrightCoreFiles = [
+    'lib/generated/utilityScriptSource.js',
+    'lib/generated/injectedScriptSource.js',
+    'lib/generated/bindingsControllerSource.js',
+    'lib/third_party/lockfile.js',
+    'lib/third_party/extract-zip.js',
+    'index.mjs',
+  ]
+  for (const relativePath of playwrightCoreFiles) {
+    const target = path.join(root, 'playwright/packages/playwright-core', relativePath)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, '// fixture playwright-core build output\n')
+  }
   return root
 }
 
@@ -162,7 +174,7 @@ describe('buildReleaseDependencies', () => {
     const { dependencies, optionalDependencies } = buildReleaseDependencies({
       playwriterPkg: basePlaywriterPkg,
       playwrightCoreTarballName: 'xmorse-playwright-core-1.59.11.tgz',
-      bareImports: ['hono', 'image-size', 'vitest-not-imported-check-excluded', 'sharp'],
+      bareImports: ['hono', 'image-size', 'sharp'],
       typeboxVersion: '^1.3.7',
     })
     expect(dependencies).toEqual({
@@ -299,6 +311,112 @@ describe('stagePiPackage', () => {
     expect(() =>
       stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright }),
     ).toThrow(/runtime-cli\.js/)
+  })
+
+  test('rejects incomplete playwright-core lib output and leaves existing outDir untouched', () => {
+    const fixtureRoot = createFixtureRepo()
+    const outDir = path.join(fixtureRoot, 'out')
+    fs.mkdirSync(outDir, { recursive: true })
+    fs.writeFileSync(path.join(outDir, 'keep.txt'), 'keep')
+
+    const generatedDir = path.join(fixtureRoot, 'playwright/packages/playwright-core/lib/generated')
+    fs.rmSync(generatedDir, { recursive: true, force: true })
+    expect(() =>
+      stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright }),
+    ).toThrow(/lib\/generated\/utilityScriptSource\.js/)
+    expect(fs.readFileSync(path.join(outDir, 'keep.txt'), 'utf8')).toBe('keep')
+
+    fs.mkdirSync(path.join(generatedDir), { recursive: true })
+    for (const name of [
+      'utilityScriptSource.js',
+      'injectedScriptSource.js',
+      'bindingsControllerSource.js',
+    ]) {
+      fs.writeFileSync(path.join(generatedDir, name), '// fixture\n')
+    }
+    fs.rmSync(path.join(fixtureRoot, 'playwright/packages/playwright-core/lib/third_party/lockfile.js'))
+    expect(() =>
+      stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright }),
+    ).toThrow(/lib\/third_party\/lockfile\.js/)
+    expect(fs.readFileSync(path.join(outDir, 'keep.txt'), 'utf8')).toBe('keep')
+
+    fs.writeFileSync(
+      path.join(fixtureRoot, 'playwright/packages/playwright-core/lib/third_party/lockfile.js'),
+      '// fixture\n',
+    )
+    fs.rmSync(path.join(fixtureRoot, 'playwright/packages/playwright-core/index.mjs'))
+    expect(() =>
+      stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright }),
+    ).toThrow(/playwright-core\/index\.mjs/)
+    expect(fs.readFileSync(path.join(outDir, 'keep.txt'), 'utf8')).toBe('keep')
+  })
+
+  test('rejects an outDir fixture with only an empty playwright-core lib directory', () => {
+    const fixtureRoot = createFixtureRepo()
+    fs.rmSync(path.join(fixtureRoot, 'playwright/packages/playwright-core/lib'), {
+      recursive: true,
+      force: true,
+    })
+    fs.mkdirSync(path.join(fixtureRoot, 'playwright/packages/playwright-core/lib'), { recursive: true })
+    fs.rmSync(path.join(fixtureRoot, 'playwright/packages/playwright-core/index.mjs'))
+    const outDir = path.join(fixtureRoot, 'out')
+    fs.mkdirSync(outDir)
+    fs.writeFileSync(path.join(outDir, 'keep.txt'), 'keep')
+
+    expect(() =>
+      stagePiPackage({ outDir, repoRoot: fixtureRoot, packPlaywright: fakePackPlaywright }),
+    ).toThrow(/generate_injected\.js && node playwright\/packages\/playwright-core\/build\.mjs/)
+    expect(fs.readFileSync(path.join(outDir, 'keep.txt'), 'utf8')).toBe('keep')
+  })
+
+  test('rejects non-exact @earendil-works imports, mixed runtime imports and template dynamic imports', () => {
+    const cases = [
+      ["export { x } from '@earendil-works/unknown-pkg'", '@earendil-works/unknown-pkg'],
+      ["import { type A, x } from '@earendil-works/fake'; export const y = x;", '@earendil-works/fake'],
+      ["import { Compile } from 'typebox/other'; export const y = Compile;", 'typebox/other'],
+      ['const mod = import(`typebox`); export const y = mod;', 'template-literal dynamic import'],
+    ]
+    for (const [source, expected] of cases) {
+      const fixtureRoot = createFixtureRepo()
+      fs.writeFileSync(path.join(fixtureRoot, 'pi/extensions/extra.ts'), source)
+      expect(() =>
+        stagePiPackage({
+          outDir: path.join(fixtureRoot, 'out'),
+          repoRoot: fixtureRoot,
+          packPlaywright: fakePackPlaywright,
+        }),
+      ).toThrow(expected)
+    }
+
+    const okRoot = createFixtureRepo()
+    fs.writeFileSync(
+      path.join(okRoot, 'pi/extensions/extra.ts'),
+      "import type { Agent } from '@earendil-works/pi-agent-core';\nimport { Compile } from 'typebox/compile';\nexport const c = Compile;\n",
+    )
+    expect(() =>
+      stagePiPackage({
+        outDir: path.join(okRoot, 'out'),
+        repoRoot: okRoot,
+        packPlaywright: fakePackPlaywright,
+      }),
+    ).not.toThrow()
+  })
+
+  test('rejects undeclared runtime bare imports not present in any playwriter dependency map', () => {
+    expect(() =>
+      buildReleaseDependencies({
+        playwriterPkg: { dependencies: {}, devDependencies: {} },
+        playwrightCoreTarballName: 'a.tgz',
+        bareImports: ['undeclared-runtime-package'],
+      }),
+    ).toThrow(/undeclared-runtime-package/)
+
+    const { dependencies } = buildReleaseDependencies({
+      playwriterPkg: { dependencies: {}, devDependencies: {} },
+      playwrightCoreTarballName: 'a.tgz',
+      bareImports: ['fs', 'node:path'],
+    })
+    expect(dependencies.typebox).toBe('^1.3.7')
   })
 
   test('rejects workspace dependency versions during staging', () => {

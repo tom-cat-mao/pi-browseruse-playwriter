@@ -90,6 +90,8 @@ function buildReleaseDependencies({
   for (const name of bareImports) {
     if (
       name === '@xmorse/playwright-core' ||
+      name.startsWith('node:') ||
+      builtinModules.has(name) ||
       dependencies[name] !== undefined ||
       playwriterPkg.optionalDependencies?.[name] !== undefined
     ) {
@@ -99,7 +101,11 @@ function buildReleaseDependencies({
     if (devVersion !== undefined) {
       assertNoWorkspaceVersion({ name, version: devVersion })
       dependencies[name] = devVersion
+      continue
     }
+    throw new Error(
+      `Found runtime external dependency "${name}" in runtime/dist that is not declared in playwriter dependencies/optionalDependencies/devDependencies; add it to playwriter dependencies or confirm its source`,
+    )
   }
 
   if (dependencies.typebox === undefined && typeboxVersion) {
@@ -165,15 +171,23 @@ function isTypeOnlyImportClause(clause) {
   return false
 }
 
+const allowedExtensionHostSpecifiers = new Set([
+  '@earendil-works/pi-coding-agent',
+  '@earendil-works/pi-agent-core',
+  '@earendil-works/pi-ai',
+  '@earendil-works/pi-tui',
+  'typebox',
+  'typebox/compile',
+  'typebox/value',
+])
+
 function assertExtensionRuntimeImports({ extensionsDir }) {
   const allowedPackages = (specifier) => {
     return (
       specifier.startsWith('node:') ||
       specifier.startsWith('./') ||
       specifier.startsWith('../') ||
-      specifier === 'typebox' ||
-      specifier.startsWith('typebox/') ||
-      specifier.startsWith('@earendil-works/')
+      allowedExtensionHostSpecifiers.has(specifier)
     )
   }
 
@@ -201,6 +215,12 @@ function assertExtensionRuntimeImports({ extensionsDir }) {
       /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)|\bimport\s*['"]([^'"]+)['"]/g
     for (const match of source.matchAll(otherPattern)) {
       checkedSpecifiers.push(match[1] || match[2])
+    }
+
+    if (/\b(?:import|require)\s*\(\s*`/.test(source)) {
+      violations.push(
+        `${path.basename(filePath)} uses a template-literal dynamic import/require(...) that cannot be statically verified`,
+      )
     }
 
     for (const specifier of checkedSpecifiers) {
@@ -265,8 +285,22 @@ function assertPreconditions({ repoRoot }) {
     },
     {
       relative: 'playwright/packages/playwright-core/lib',
-      hint: 'run pnpm bootstrap (builds local playwright-core)',
+      hint: 'run node playwright/utils/generate_injected.js && node playwright/packages/playwright-core/build.mjs',
     },
+    ...[
+      'lib/generated/utilityScriptSource.js',
+      'lib/generated/injectedScriptSource.js',
+      'lib/generated/bindingsControllerSource.js',
+      'lib/third_party',
+      'lib/third_party/lockfile.js',
+      'lib/third_party/extract-zip.js',
+      'index.mjs',
+    ].map((relativePath) => {
+      return {
+        relative: `playwright/packages/playwright-core/${relativePath}`,
+        hint: 'run node playwright/utils/generate_injected.js && node playwright/packages/playwright-core/build.mjs',
+      }
+    }),
     { relative: 'playwriter/bin-runtime.js', hint: 'missing playwriter/bin-runtime.js' },
     { relative: 'pi/package.json', hint: 'missing pi/package.json' },
     { relative: 'pi/extensions', hint: 'missing pi/extensions' },

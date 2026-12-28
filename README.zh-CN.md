@@ -57,8 +57,7 @@ pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-package
 pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<version>
 ```
 
-使用 `pi update --extensions` 更新该包。在本地检出目录与 git 包之间切换前，先执行
-`pi remove <旧来源>`，避免同一套工具被重复加载。浏览器扩展仍需按上方扩展小节说明，从
+对滚动的 `@pi-package` 分支安装，使用 `pi update --extensions` 拉取最新发布的 commit。`@pi-v<version>` tag 安装是固定版本，执行 `pi update --extensions` 也不会移动；要升级固定 tag 版本，先执行 `pi remove git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<旧版本>`，再执行 `pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<新版本>`。在本地检出目录与 git 包之间切换前，先执行 `pi remove <旧来源>`，避免同一套工具被重复加载。浏览器扩展仍需按上方扩展小节说明，从
 [GitHub Releases](https://github.com/tom-cat-mao/pi-browseruse-playwriter/releases)
 单独下载安装。
 

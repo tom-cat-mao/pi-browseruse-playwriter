@@ -37,11 +37,18 @@ To pin a specific release, replace the branch with its release tag, written as
 `@pi-v<version>` and created by the workflow on release commits (for example
 `git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v0.5.0`).
 
-To update later, run:
+Updating depends on what you installed:
 
-```bash
-pi update --extensions
-```
+- Installed from `@pi-package` (rolling branch): update to the latest release
+  with `pi update --extensions`.
+- Installed from a `@pi-v<version>` tag (pinned): Pi treats the tag as pinned, so
+  `pi update --extensions` stays on that version and never moves to a newer tag.
+  To upgrade to a newer release, remove the old tag source and install the new one:
+
+  ```bash
+  pi remove git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<old-version>
+  pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<new-version>
+  ```
 
 Do **not** run bare `pi update` for this — bare `pi update` upgrades Pi itself.
 

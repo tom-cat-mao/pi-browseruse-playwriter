@@ -65,9 +65,13 @@ To pin a specific released version, install its `pi-v<version>` tag instead:
 pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<version>
 ```
 
-Update the package with `pi update --extensions`. Before switching between a
-local checkout and a git package, run `pi remove <old-source>` first to avoid
-loading the same tools twice. The browser extension is still installed
+`pi update --extensions` pulls the latest published commit for a rolling
+`@pi-package` branch install. A `@pi-v<version>` tag install is pinned and does not
+move on `pi update --extensions`; to upgrade a pinned tag version, run `pi remove
+git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<old-version>` first and
+then `pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<new-version>`.
+Before switching between a local checkout and a git package, run
+`pi remove <old-source>` first to avoid loading the same tools twice. The browser extension is still installed
 separately from [GitHub Releases](https://github.com/tom-cat-mao/pi-browseruse-playwriter/releases)
 as described in the extension sections above.
 

@@ -22,6 +22,17 @@ describe('pi-package-release workflow', () => {
     expect(text).not.toContain('NPM_TOKEN')
     expect(text).not.toContain('--force')
     expect(text).not.toContain('git push -f')
+    expect(text).not.toMatch(/git push[^\n]*\s\+[^ \n]+/)
+  })
+
+  test('scopes push trigger only to pi-release tags without branch triggers', () => {
+    const pushStart = text.indexOf('\n  push:\n')
+    const permissionsStart = text.indexOf('\npermissions:\n', pushStart)
+    expect(pushStart).toBeGreaterThan(-1)
+    expect(permissionsStart).toBeGreaterThan(pushStart)
+    const pushBlock = text.slice(pushStart, permissionsStart)
+    expect(pushBlock).toContain('pi-release-*')
+    expect(pushBlock).not.toContain('branches:')
   })
 
   test('does not auto-trigger on pi-package branch pushes', () => {
@@ -56,5 +67,15 @@ describe('pi-package-release workflow', () => {
     expect(text).not.toContain('git rm -rf .')
     expect(text).not.toContain('git clean -fdx')
     expect(text).toContain('GITHUB_STEP_SUMMARY')
+  })
+
+  test('validates tag ref before branch push and checks remote tags without swallowing ls-remote failures', () => {
+    const checkRefPos = text.indexOf('git check-ref-format')
+    const pushBranchPos = text.indexOf('git push origin HEAD:refs/heads/pi-package')
+    expect(checkRefPos).toBeGreaterThan(-1)
+    expect(pushBranchPos).toBeGreaterThan(-1)
+    expect(checkRefPos).toBeLessThan(pushBranchPos)
+    expect(text).toContain('existing_tag="$(git ls-remote')
+    expect(text).not.toContain('[ -n "$(git ls-remote')
   })
 })
