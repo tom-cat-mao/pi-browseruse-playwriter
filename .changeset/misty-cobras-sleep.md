@@ -1,0 +1,5 @@
+---
+"@tom-cat/pi-browser-use-extension": patch
+---
+
+Fleet dormancy filtering now targets only the exact 14 tool names instead of the `browser_` prefix, the gateway no longer re-enables fleet tools manually disabled by the user, and `session_shutdown` leaves the runtime cache shared by other sessions intact. Local autostart handles `127.0.0.0/8` loopback addresses and `http://` URL host/ports correctly, supports opting out with `PI_BROWSER_AUTOSTART=false` so tests do not leak real runtime daemons, and launches `.ts` runtime entrypoints through Node with the resolved `tsx/cli` entry rather than relying on `PATH`. Tool descriptions now distinguish Chrome selectors from Firefox's CSS-only and restricted `role=` support, `browser_execute` timeout minimum is aligned to 1, `browser_logs` validates `limit` to 1–500 while showing only the last 50 lines inline with a model-visible truncation notice, and `fill_form` passes its budget to probe timeouts and documents its `page.extract` prerequisite. The README now describes screenshot paths and Firefox links accurately.
