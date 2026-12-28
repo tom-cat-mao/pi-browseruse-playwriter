@@ -298,6 +298,7 @@ async function launchRuntime(config: RuntimeClientConfig): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         child.off("error", onError);
+        child.on("error", () => {});
         resolve();
       }, 50);
       const onError = (err: Error) => {

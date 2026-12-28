@@ -597,11 +597,21 @@ function resolveManagedEnsureTarget(options: EnsureManagedRuntimeOptions): Resol
     path.join(baseConfig.dataDir, 'relay-server.log')
 
   if (isHttpsHost) {
-    const url = new URL(rawHost)
-    const urlPort = url.port ? Number(url.port) : 443
+    let url: URL
+    try {
+      url = new URL(rawHost)
+    } catch {
+      throw new Error(`Invalid PI_BROWSER_HOST URL "${rawHost}": expected a valid https:// origin`)
+    }
+    const urlPort = Number(url.port || (url.protocol === 'https:' ? '443' : '80'))
+    if (options.port !== undefined && options.port !== urlPort) {
+      throw new Error(
+        `Managed runtime port conflict: options.port (${options.port}) conflicts with port in host URL "${rawHost}" (${urlPort})`,
+      )
+    }
     return {
       host: rawHost,
-      port: options.port ?? urlPort,
+      port: urlPort,
       token,
       dataDir: baseConfig.dataDir,
       runtimeLogPath,

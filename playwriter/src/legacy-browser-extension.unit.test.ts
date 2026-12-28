@@ -3,12 +3,12 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { getBrowserExtensionArgs, getBrowserLaunchArgs } from './browser-launch.js'
 import {
+  findMatchingLegacyExtension,
   getLegacyExtensionBuildPaths,
   getLegacyExtensionBuildSpec,
   parseExtensionRelayPort,
   resolveLegacyBrowserExtensionPath,
 } from './legacy-browser-extension.js'
-import { getBundledExtensionPath } from './package-paths.js'
 import { ALLOWED_EXTENSION_IDS, FORK_EXTENSION_IDS } from './utils.js'
 import { makeTestTmpDir, removeTestTmpDir } from './test-tmp.js'
 
@@ -111,9 +111,30 @@ describe('resolveLegacyBrowserExtensionPath', () => {
     }).toThrow(/PLAYWRITER_PORT=21488[\s\S]*pnpm build:legacy/)
   })
 
-  it('resolves the real built fork extension port consistently', () => {
-    const bundled = getBundledExtensionPath()
-    const resolved = resolveLegacyBrowserExtensionPath({ bundledExtensionPath: bundled, legacyPort: 19989 })
-    expect(resolved).toBe(bundled)
+  it('rejects invalid legacy ports before inspecting or building candidates', () => {
+    for (const legacyPort of [0, -1, 65536, 1.5]) {
+      expect(() => {
+        resolveLegacyBrowserExtensionPath({ bundledExtensionPath: '/nonexistent', legacyPort, packageDir: '/nonexistent' })
+      }).toThrow(/Invalid legacy relay port/)
+    }
+  })
+})
+
+describe('findMatchingLegacyExtension', () => {
+  it('matches only fixture bundles with manifest.json and the requested RELAY_PORT', () => {
+    const root = makeTempDir()
+    const wrongPort = path.join(root, 'wrong-port')
+    const missingManifest = path.join(root, 'missing-manifest')
+    const matching = path.join(root, 'matching')
+    writeExtension({ extensionPath: wrongPort, port: 19989 })
+    writeExtension({ extensionPath: missingManifest, port: 21588 })
+    fs.rmSync(path.join(missingManifest, 'manifest.json'))
+    writeExtension({ extensionPath: matching, port: 21588 })
+
+    expect(
+      findMatchingLegacyExtension({ candidates: [wrongPort, missingManifest, matching], port: 21588 }),
+    ).toBe(matching)
+    expect(findMatchingLegacyExtension({ candidates: [wrongPort, missingManifest], port: 21588 })).toBeUndefined()
+    expect(() => findMatchingLegacyExtension({ candidates: [matching], port: 70000 })).toThrow(/Invalid legacy relay port/)
   })
 })

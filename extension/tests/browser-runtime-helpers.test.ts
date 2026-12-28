@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'vitest'
 import { isOwnExtensionUrl, isRestrictedExtensionTargetUrl } from '../src/extension-url'
 import { buildRuntimeAuthHeaders, normalizeRuntimeToken } from '../src/runtime-auth'
-import { formatRuntimeHostForUrl, isLoopbackRuntimeHost } from '../src/runtime-endpoint'
+import {
+  formatRuntimeHostForUrl,
+  isLoopbackRuntimeHost,
+  normalizeLoopbackRuntimeHost,
+} from '../src/runtime-endpoint'
+import { resolveExtensionEndpoint } from '../scripts/runtime-endpoint.mjs'
 
 const FORK_EXTENSION_ID = 'eeklahpecooapnailfaebkjjembkjhhg'
 const UPSTREAM_STORE_ID = 'jfeammnjpkecdekppnclgkkffahnhfhe'
@@ -38,9 +43,43 @@ describe('formatRuntimeHostForUrl', () => {
     expect(formatRuntimeHostForUrl(formatRuntimeHostForUrl('::1'))).toBe('[::1]')
   })
 
-  test('leaves IPv4 and localhost hosts unchanged', () => {
+  test('leaves IPv4 and localhost hosts unchanged and normalizes loopback spellings', () => {
     expect(formatRuntimeHostForUrl('127.0.0.1')).toBe('127.0.0.1')
     expect(formatRuntimeHostForUrl('localhost')).toBe('localhost')
+    expect(formatRuntimeHostForUrl('LOCALHOST')).toBe('localhost')
+    expect(formatRuntimeHostForUrl('0:0:0:0:0:0:0:1')).toBe('[::1]')
+    expect(formatRuntimeHostForUrl('127.010.0.1')).toBe('127.10.0.1')
+    expect(formatRuntimeHostForUrl('example.com')).toBe('example.com')
+  })
+
+  test('matches scripts/runtime-endpoint.mjs urlHost and URL parsing for loopback inputs', () => {
+    for (const h of [
+      'LOCALHOST',
+      '0:0:0:0:0:0:0:1',
+      '::1',
+      '[::1]',
+      '127.00.0.1',
+      '127.010.0.1',
+      '127.0.0.1',
+    ]) {
+      const tsUrlHost = formatRuntimeHostForUrl(h)
+      const mjsEndpoint = resolveExtensionEndpoint({ env: { PI_BROWSER_HOST: h }, mode: 'fork' })
+      expect(tsUrlHost).toBe(mjsEndpoint.urlHost)
+      expect(new URL(`http://${tsUrlHost}:19989`).hostname).toBe(
+        new URL(`http://${mjsEndpoint.urlHost}:${mjsEndpoint.port}`).hostname,
+      )
+    }
+    const leadingZeroHost = formatRuntimeHostForUrl('127.010.0.1')
+    expect(new URL(`http://${leadingZeroHost}:19989`).hostname).not.toBe('127.8.0.1')
+  })
+
+  test('normalizeLoopbackRuntimeHost rejects non-loopback and malformed hosts', () => {
+    expect(normalizeLoopbackRuntimeHost('  [0:0:0:0:0:0:0:1]  ')).toBe('::1')
+    expect(normalizeLoopbackRuntimeHost('127.010.0.1')).toBe('127.10.0.1')
+    for (const host of ['0.0.0.0', '192.168.1.1', 'http://127.0.0.1:19989', '[::1', '::1]', '127.0.0.1/x']) {
+      expect(normalizeLoopbackRuntimeHost(host)).toBeUndefined()
+      expect(isLoopbackRuntimeHost(host)).toBe(false)
+    }
   })
 })
 

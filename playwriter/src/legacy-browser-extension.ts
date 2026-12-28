@@ -34,6 +34,27 @@ export function getLegacyExtensionBuildPaths({ packageDir }: { packageDir: strin
   }
 }
 
+export function findMatchingLegacyExtension({
+  candidates,
+  port,
+}: {
+  candidates: string[]
+  port: number
+}): string | undefined {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid legacy relay port: ${port}`)
+  }
+  for (const candidate of candidates) {
+    if (!fs.existsSync(path.join(candidate, 'manifest.json'))) {
+      continue
+    }
+    if (readExtensionRelayPort({ extensionPath: candidate }) === port) {
+      return path.resolve(candidate)
+    }
+  }
+  return undefined
+}
+
 export function getLegacyExtensionBuildSpec({ legacyPort }: { legacyPort: number }): {
   distDirName: string
   args: string[]
@@ -58,18 +79,17 @@ export function resolveLegacyBrowserExtensionPath({
   legacyPort: number
   packageDir?: string
 }): string {
-  const bundledPort = readExtensionRelayPort({ extensionPath: bundledExtensionPath })
-  if (bundledPort === legacyPort) {
-    return path.resolve(bundledExtensionPath)
-  }
-
   const buildSpec = getLegacyExtensionBuildSpec({ legacyPort })
   const { extensionSourceDir, extensionPath } = getLegacyExtensionBuildPaths({ packageDir })
-  const commandHint = `Run \`cd ${extensionSourceDir} && ${buildSpec.displayCommand}\` and retry.`
-
-  if (fs.existsSync(path.join(extensionPath, 'manifest.json')) && readExtensionRelayPort({ extensionPath }) === legacyPort) {
-    return extensionPath
+  const bundledPort = readExtensionRelayPort({ extensionPath: bundledExtensionPath })
+  const existingMatch = findMatchingLegacyExtension({
+    candidates: [bundledExtensionPath, extensionPath],
+    port: legacyPort,
+  })
+  if (existingMatch) {
+    return existingMatch
   }
+  const commandHint = `Run \`cd ${extensionSourceDir} && ${buildSpec.displayCommand}\` and retry.`
 
   if (
     !fs.existsSync(path.join(extensionSourceDir, 'package.json')) ||
@@ -90,13 +110,17 @@ export function resolveLegacyBrowserExtensionPath({
     },
     stdio: 'pipe',
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
     timeout: 120_000,
   })
 
   if (result.error || result.status !== 0) {
-    const detail = (result.stderr || result.stdout || result.error?.message || 'unknown build error').trim().slice(-2000)
+    const detail = [result.error?.message, result.stderr?.trim(), result.stdout?.trim()]
+      .filter((part): part is string => Boolean(part))
+      .join('\n')
+      .slice(-4000)
     throw new Error(
-      `Failed to build legacy extension for relay port ${legacyPort} (${buildSpec.displayCommand}): ${detail}`,
+      `Failed to build legacy extension for relay port ${legacyPort} (${buildSpec.displayCommand}): ${detail || `exit status ${result.status}`}`,
     )
   }
 

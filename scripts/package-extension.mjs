@@ -248,8 +248,9 @@ function validateBundle({ bundleDir, expectedExtensionId = forkExtensionId, fire
     if (
       configuration.host !== '127.0.0.1' ||
       configuration.port !== 19989 ||
-      !background.includes(String(configuration.port)) ||
-      /process\.env\.PI_BROWSER_(?:HOST|PORT)/.test(background)
+      !/['"]127\.0\.0\.1['"]/.test(background) ||
+      !new RegExp(`\\b${configuration.port}\\b`).test(background) ||
+      /process\.env\.PI_BROWSER_/.test(background)
     ) {
       throw new Error('Firefox package must be compiled for the release runtime at 127.0.0.1:19989')
     }

@@ -41,7 +41,10 @@ function firefoxPackageFixture() {
   fs.writeFileSync(path.join(root, 'extension/manifest.json'), JSON.stringify(manifest))
   fs.cpSync(path.join(extensionDir, 'icons'), path.join(bundle, 'icons'), { recursive: true })
   fs.writeFileSync(path.join(bundle, 'firefox-build.json'), JSON.stringify({ host: '127.0.0.1', port: 19989 }))
-  fs.writeFileSync(path.join(bundle, 'firefox-background.js'), 'const PORT = 19989;')
+  fs.writeFileSync(
+    path.join(bundle, 'firefox-background.js'),
+    'var HOST = formatRuntimeHostForUrl("127.0.0.1");\nvar PORT = 19989;',
+  )
   fs.writeFileSync(path.join(bundle, 'firefox-dom.js'), '')
   fs.writeFileSync(path.join(bundle, 'firefox-popup.js'), '')
   return { root, bundle, manifest }
@@ -133,6 +136,20 @@ describe('extension package local entry points', () => {
     try {
       copyDeclaredPages({ bundle, manifest })
       fs.writeFileSync(path.join(bundle, 'firefox-build.json'), JSON.stringify(configuration))
+      expect(() => validateBundle({ bundleDir: bundle, firefox: true })).toThrow(/127\.0\.0\.1:19989/)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test.each([
+    ['a non-release compiled host', 'const RAW_HOST = "127.0.0.2"; const PORT = 19989;'],
+    ['a port present only as a substring', 'const RAW_HOST = "127.0.0.1"; const PORT = 199890;'],
+  ])('refuses a Firefox release bundle with %s despite valid metadata', (_label, backgroundCode) => {
+    const { root, bundle, manifest } = firefoxPackageFixture()
+    try {
+      copyDeclaredPages({ bundle, manifest })
+      fs.writeFileSync(path.join(bundle, 'firefox-background.js'), backgroundCode)
       expect(() => validateBundle({ bundleDir: bundle, firefox: true })).toThrow(/127\.0\.0\.1:19989/)
     } finally {
       fs.rmSync(root, { recursive: true, force: true })

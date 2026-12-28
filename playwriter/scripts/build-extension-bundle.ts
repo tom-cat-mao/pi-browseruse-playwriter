@@ -62,6 +62,7 @@ async function main(): Promise<void> {
         PI_BROWSER_HOST: '127.0.0.1',
         PI_BROWSER_PORT: '19989',
         PLAYWRITER_OPEN_WELCOME_PAGE: '0',
+        TESTING: '',
       },
     })
 

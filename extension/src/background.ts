@@ -1423,19 +1423,14 @@ async function removeRestrictedIframes(tabId: number): Promise<number> {
       // allFrames: true ensures we also scan same-origin subframes, not just the top document.
       target: { tabId, allFrames: true },
       func: (ownExtId: string) => {
-        // Traverse both the document and any open shadow roots, since some extensions
-        // inject their chrome-extension:// iframes inside shadow DOM.
-        const roots: ParentNode[] = [document]
-        const elements = document.querySelectorAll('*')
-        elements.forEach((el) => {
-          const shadow = (el as HTMLElement).shadowRoot
-          if (shadow) {
-            roots.push(shadow)
-          }
-        })
-
+        // Traverse the document and all nested open shadow roots, since extensions
+        // can inject chrome-extension:// iframes inside nested shadow DOM.
+        const queue: ParentNode[] = [document]
+        const visited = new Set<ParentNode>([document])
         let removed = 0
-        for (const root of roots) {
+        while (queue.length > 0) {
+          const root = queue.shift()
+          if (!root) continue
           root.querySelectorAll('iframe').forEach((iframe) => {
             const src = iframe.src || iframe.getAttribute('src') || ''
             if (!src.startsWith('chrome-extension://')) {
@@ -1447,6 +1442,13 @@ async function removeRestrictedIframes(tabId: number): Promise<number> {
             }
             iframe.remove()
             removed++
+          })
+          root.querySelectorAll('*').forEach((el) => {
+            const shadow = (el as HTMLElement).shadowRoot
+            if (shadow && !visited.has(shadow)) {
+              visited.add(shadow)
+              queue.push(shadow)
+            }
           })
         }
         return removed
@@ -2727,6 +2729,7 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...buildRuntimeAuthHeaders(token) },
           body: '{}',
+          signal: AbortSignal.timeout(20_000),
         })
       })
       .then(async (response) => {
@@ -2769,14 +2772,29 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...buildRuntimeAuthHeaders(token) },
           body: JSON.stringify(toolbarRecordingId ? { recordingId: toolbarRecordingId } : {}),
+          signal: AbortSignal.timeout(30_000),
         })
       })
-      .then((r) => r.json())
-      .then((result: { recordingId?: string; error?: string }) => {
+      .then(async (r) => {
+        const text = await r.text()
+        let result: { recordingId?: string; error?: string }
+        try {
+          result = JSON.parse(text) as { recordingId?: string; error?: string }
+        } catch {
+          result = { error: text || `HTTP ${r.status}` }
+        }
+        return { httpOk: r.ok, httpStatus: r.status, ...result }
+      })
+      .then((result: { httpOk: boolean; httpStatus: number; recordingId?: string; error?: string }) => {
         if (!result.recordingId) {
-          logger.error('Action recorder stop failed:', result.error || 'unknown')
+          const detail = result.error || 'unknown'
+          const errorMessage =
+            result.httpOk || detail.startsWith(`HTTP ${result.httpStatus}`)
+              ? detail
+              : `HTTP ${result.httpStatus}: ${detail}`
+          logger.error('Action recorder stop failed:', errorMessage)
           if (senderTabId) {
-            toastToolbar(senderTabId, result.error || 'Failed to stop recording')
+            toastToolbar(senderTabId, errorMessage)
           }
           return
         }
@@ -2819,6 +2837,9 @@ chrome.runtime.onMessage.addListener((message, sender, _sendResponse) => {
       })
       .catch((err) => {
         logger.error('Action recorder stop failed:', err)
+        if (senderTabId) {
+          toastToolbar(senderTabId, 'Failed to stop recording')
+        }
       })
     return false
   }

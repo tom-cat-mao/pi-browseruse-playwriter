@@ -93,6 +93,9 @@ if (isMainModule()) {
     void logger.log(`Process exiting with code: ${code}`)
   })
   startServer({ logger }).catch((error: unknown) => {
+    const message = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    console.error(`Failed to start CDP relay server: ${message}`)
     void logger.error(error)
+    process.exit(1)
   })
 }

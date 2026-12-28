@@ -346,6 +346,25 @@ describe('ensureManagedRuntime', () => {
     await relay.close()
   })
 
+  it('rejects conflicting https URL and options.port before probing', async () => {
+    const urlPort = await getFreePort()
+    const otherPort = await getFreePort()
+    const startedAt = Date.now()
+
+    await expect(
+      ensureManagedRuntime({ host: `https://127.0.0.1:${urlPort}`, port: otherPort, timeoutMs: 50 }),
+    ).rejects.toThrow(/conflict/i)
+    expect(Date.now() - startedAt).toBeLessThan(1000)
+  })
+
+  it('uses the https URL port in unreachable errors and never spawns locally', async () => {
+    const port = await getFreePort()
+
+    await expect(ensureManagedRuntime({ host: `https://127.0.0.1:${port}`, timeoutMs: 200 })).rejects.toThrow(
+      `https://127.0.0.1:${port}`,
+    )
+  }, 15000)
+
   it('refuses to start a process for a non-loopback host', async () => {
     const port = await getFreePort()
     await expect(

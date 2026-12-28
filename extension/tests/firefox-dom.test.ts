@@ -65,7 +65,7 @@ describe('Firefox distribution CSP', () => {
       fs.copyFileSync(path.join(repoRoot, 'extension/src', page), path.join(bundle, page))
     }
     fs.writeFileSync(path.join(bundle, 'firefox-build.json'), JSON.stringify({ host: '127.0.0.1', port: 19989 }))
-    fs.writeFileSync(path.join(bundle, 'firefox-background.js'), 'const PORT = 19989;')
+    fs.writeFileSync(path.join(bundle, 'firefox-background.js'), 'const HOST = "127.0.0.1"; const PORT = 19989;')
     fs.writeFileSync(path.join(bundle, 'firefox-dom.js'), '')
     fs.writeFileSync(path.join(bundle, 'firefox-popup.js'), '')
     fs.writeFileSync(path.join(bundle, 'firefox-tutorial.js'), '')

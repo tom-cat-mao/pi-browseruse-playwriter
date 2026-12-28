@@ -14,23 +14,14 @@ Required to attach the Chrome debugger to the current tab when the user clicks t
 
 Essential for core functionality. This permission allows the extension to attach Chrome DevTools Protocol (CDP) to tabs selected by the user (via clicking the extension icon). CDP access enables the extension to relay automation commands from local Playwright scripts to the browser, allowing actions like page navigation, element interaction, and JavaScript execution for testing and development purposes.
 
-### tabs (Testing Only - Removed in Production Builds)
+### tabs
 
-**Note: This permission is automatically removed during production builds and is only included in test builds.**
+Included in all builds (`manifest.json` already declares `tabs`; `vite.config.mts` only ensures it is present in TESTING builds and never removes it from production). Production features use it to:
 
-The tabs permission is only needed during development/testing to:
-
-- Access the URL property of tabs for test identification (finding tabs by URL pattern)
-- Query all tabs with full information for test assertions
-
-In production, the extension functions perfectly without the tabs permission because:
-
-- Tab event listeners (onRemoved, onActivated, onUpdated) work without it
-- chrome.tabs.create() and chrome.tabs.remove() work without it
-- chrome.tabs.query() for active tab works without it
-- chrome.tabs.get() works without it (returns limited info which is sufficient)
-
-The build process (vite.config.mts) automatically removes this permission when TESTING environment variable is not set.
+- Query and read tab metadata (`url`, `title`, `windowId`, `groupId`, `openerTabId`) for existing-tab discovery, explicit tab attachment, group/tab reconciliation, badge/restricted-page state, and locating popups opened by controlled tabs
+- Create, navigate (`tabs.update` with `url`), activate, close, and move tabs (including relocating popups into the source tab's window and opening/focusing the tutorial page)
+- Create and update Chrome tab groups (`tabs.group` / `tabs.ungroup` together with `tabGroups`) to organize explicitly managed groups
+- Observe `chrome.tabs.onCreated` / `onRemoved` / `onActivated` / `onUpdated` with tab URLs and group changes so managed-tab ownership and UI state stay synchronized
 
 ### webNavigation
 
@@ -44,7 +35,9 @@ The `scripting` permission was originally added for iframe cleanup before debugg
 2. **Re-inject the toolbar** after page navigations via `chrome.webNavigation.onDOMContentLoaded`.
 3. **Destroy the toolbar** when the user disconnects Playwriter from a tab, so no extension UI is left behind on pages the user is actively browsing.
 
-Injections target manually connected tabs and the blank tab Playwriter auto-creates when a client connects with no controlled tabs. They target only the top-level frame (`allFrames: false`). Playwriter does not inject into other existing tabs.
+Business script injections (the toolbar, recorder bridge/callbacks/state updates, toolbar toasts, and the recorder-summary clipboard script) target connected tabs and use only the top-level frame (`allFrames: false`).
+
+The separate pre-attach cleanup of third-party extension `<iframe>` elements (`removeRestrictedIframes`) uses `allFrames: true` so it also scans frames Chrome can inject into for nested `chrome-extension://` iframes that would otherwise block `chrome.debugger.attach`. It removes only iframes belonging to other extensions and preserves this extension's own iframe; it does not inject toolbar scripts into subframes.
 
 ### host_permissions (<all_urls>)
 

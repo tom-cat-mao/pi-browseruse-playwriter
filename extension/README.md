@@ -63,9 +63,11 @@ extension `storage.local`:
   `chrome.storage.local.set({ piBrowserToken: '<token>' })`
 - Firefox: `browser.storage.local.set({ piBrowserToken: '<token>' })`
 
-Chrome HTTP requests and the Firefox handshake then send a Bearer token and
-read the latest stored value before each request. Never write `piBrowserToken`
-into source code or published packages.
+Protected Chrome HTTP requests (`/extension/status`, `/recorder/start`, and
+`/recorder/stop`) and the Firefox handshake then send a Bearer token and read
+the latest stored value before each request. The root `HEAD` readiness probe
+is unauthenticated. Never write `piBrowserToken` into source code or published
+packages.
 
 ## Tutorial pages
 

@@ -457,8 +457,9 @@ describe("browser tool dormancy (gateway activation)", () => {
     await handlers.get("before_agent_start")!(dormant, makeCtx("session-user-disabled"));
     expect(dormant.systemPromptOptions.selectedTools).toEqual(["browser_extra", "browser", "read"]);
 
-    // Real Pi semantics (agent-session.js): editing selectedTools in before_agent_start
-    // does not change getActiveTools(), so gateway must not write loadout or re-add browser_click.
+    // This case models a harness where getActiveTools() stays the unfiltered live set;
+    // the next branch models an active set mirroring the filtered loadout. In both cases
+    // the gateway must not re-enable the user-disabled browser_click.
     expect(activeTools()).toEqual(initial);
     const gateway = tools.find((t) => t.name === "browser")!;
     await gateway.execute("call-restore-1", {}, undefined, undefined, makeCtx("session-user-disabled"));
