@@ -1,0 +1,180 @@
+name: Publish Pi package
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Source branch, tag, or SHA to build the Pi package from'
+        type: string
+        required: false
+        default: 'dev'
+      create_version_tag:
+        description: 'Create pi-v<version> installation tag on the pi-package release commit'
+        type: boolean
+        required: false
+        default: false
+  push:
+    tags:
+      - 'pi-release-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pi-package-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.ref || 'dev') || github.ref }}
+          submodules: true
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.1
+          run_install: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Bootstrap playwright fork
+        run: |
+          node playwright/utils/generate_injected.js && node playwright/packages/playwright-core/build.mjs
+
+      - name: Build runtime
+        run: pnpm --filter @tom-cat/pi-browser-runtime build
+
+      - name: Stage Pi package
+        run: node scripts/build-pi-package-release.mjs --out dist-pi-package
+
+      - name: Smoke test staged Pi package
+        run: node scripts/smoke-pi-package-release.mjs --dir dist-pi-package
+
+      - name: Validate version and installation tag
+        id: version
+        shell: bash
+        env:
+          SOURCE_REF_TYPE: ${{ github.ref_type }}
+          SOURCE_REF_NAME: ${{ github.ref_name }}
+          CREATE_VERSION_TAG: ${{ inputs.create_version_tag }}
+        run: |
+          set -euo pipefail
+          version="$(node -e "const fs = require('node:fs'); console.log(JSON.parse(fs.readFileSync('dist-pi-package/package.json', 'utf8')).version)")"
+          case "$version" in
+            ""|*[!0-9A-Za-z.-]*)
+              echo "::error::Invalid package version '$version' in dist-pi-package/package.json"
+              exit 1
+              ;;
+          esac
+
+          need_version_tag=false
+          if [ "$SOURCE_REF_TYPE" = "tag" ]; then
+            case "$SOURCE_REF_NAME" in
+              "pi-release-$version"|"pi-release-v$version") ;;
+              *)
+                echo "::error::Source tag '$SOURCE_REF_NAME' does not match package version '$version' (expected pi-release-$version or pi-release-v$version)."
+                exit 1
+                ;;
+            esac
+            need_version_tag=true
+          elif [ "$CREATE_VERSION_TAG" = "true" ]; then
+            need_version_tag=true
+          fi
+
+          version_tag="pi-v$version"
+          if [ "$need_version_tag" = "true" ]; then
+            if [ -n "$(git ls-remote --tags origin "refs/tags/$version_tag")" ]; then
+              echo "::error::版本 tag $version_tag 已存在，先通过 changesets bump pi/package.json 的 version，不覆盖已发布的安装 tag。"
+              exit 1
+            fi
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_tag=$version_tag" >> "$GITHUB_OUTPUT"
+          echo "need_version_tag=$need_version_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish pi-package branch
+        shell: bash
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.version_tag }}
+          NEED_VERSION_TAG: ${{ steps.version.outputs.need_version_tag }}
+        run: |
+          set -euo pipefail
+          ORIGIN_DIR="$PWD"
+          STAGE_BACKUP="$RUNNER_TEMP/stage-pkg"
+          PUBLISH_DIR="$RUNNER_TEMP/publish-work"
+
+          rm -rf "$STAGE_BACKUP" "$PUBLISH_DIR"
+          mkdir -p "$STAGE_BACKUP"
+          cp -R dist-pi-package/. "$STAGE_BACKUP/"
+
+          git worktree add --detach "$PUBLISH_DIR" HEAD
+          cd "$PUBLISH_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if git fetch origin refs/heads/pi-package:refs/remotes/origin/pi-package; then
+            git checkout --detach refs/remotes/origin/pi-package
+          else
+            echo "Remote branch pi-package does not exist yet; creating orphan root commit."
+            git switch --orphan "pi-package-publish-$GITHUB_RUN_ID"
+          fi
+
+          git rm -rf --ignore-unmatch .
+          git clean -fd
+          cp -R "$STAGE_BACKUP/." .
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "pi-package content unchanged; skipping branch push."
+          else
+            git commit -m "chore(pi-package): publish ${VERSION_TAG#pi-v}"
+            git push origin HEAD:refs/heads/pi-package
+          fi
+
+          RELEASE_COMMIT="$(git rev-parse HEAD)"
+          if [ "$NEED_VERSION_TAG" = "true" ]; then
+            git tag "$VERSION_TAG" "$RELEASE_COMMIT"
+            git push origin "refs/tags/$VERSION_TAG"
+          fi
+
+          cd "$ORIGIN_DIR"
+
+      - name: Write release summary
+        shell: bash
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.version_tag }}
+          NEED_VERSION_TAG: ${{ steps.version.outputs.need_version_tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Pi package published to \`pi-package\`"
+            echo ""
+            echo '```bash'
+            echo "pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-package"
+            if [ "$NEED_VERSION_TAG" = "true" ]; then
+              echo "pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@$VERSION_TAG"
+            fi
+            echo "pi update --extensions"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

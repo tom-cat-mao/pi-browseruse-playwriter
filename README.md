@@ -47,6 +47,32 @@ work without it. See the [Firefox guide](./docs/exec/firefox-extension-guide.md)
 
 ## Install the Pi side
 
+### Prebuilt Pi package (via `pi install git:...`)
+
+For normal use, install the prebuilt Pi package from the `pi-package` branch. It
+requires no npm account, no pnpm and no local compilation. Prerequisite: the
+maintainer has run the repository's `Publish Pi package` GitHub Actions workflow
+at least once (manually via **Run workflow**, or by pushing a `pi-release-*` tag)
+to publish the branch:
+
+```bash
+pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-package
+```
+
+To pin a specific released version, install its `pi-v<version>` tag instead:
+
+```bash
+pi install git:github.com/tom-cat-mao/pi-browseruse-playwriter@pi-v<version>
+```
+
+Update the package with `pi update --extensions`. Before switching between a
+local checkout and a git package, run `pi remove <old-source>` first to avoid
+loading the same tools twice. The browser extension is still installed
+separately from [GitHub Releases](https://github.com/tom-cat-mao/pi-browseruse-playwriter/releases)
+as described in the extension sections above.
+
+### Install from source (development)
+
 The browser download does not install the Pi package or the runtime. From a
 source checkout (Node >= 20, pnpm `10.18.1`, Bun):
 
@@ -56,8 +82,10 @@ pnpm --filter @tom-cat/pi-browser-runtime build
 pi install ./pi
 ```
 
-There is no npm release yet, so the Pi package is installed from this checkout.
-The runtime is not a service you manage: Pi starts it on first tool use, and
+There is no npm release yet, so source development installs the Pi package from
+this checkout. After `pi install ./pi`, do not move or delete the source
+directory, because Pi loads the package and its runtime from that path. The
+runtime is not a service you manage: Pi starts it on first tool use, and
 `/browser-status` reports reachability, capabilities and connected profiles.
 
 ### Custom local runtime endpoint
