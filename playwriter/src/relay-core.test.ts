@@ -2,7 +2,7 @@ import { createMCPClient } from './mcp-client.js'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { chromium } from '@xmorse/playwright-core'
 import { getCDPSessionForPage } from './cdp-session.js'
-import { getCdpUrl, LOG_CDP_FILE_PATH } from './utils.js'
+import { getCdpUrl } from './utils.js'
 import fs from 'node:fs'
 import {
   setupTestContext,
@@ -17,19 +17,21 @@ import {
 } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19987
-const SERVER_URL = `http://127.0.0.1:${TEST_PORT}`
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
 describe('Relay Core Tests', () => {
   let client: Awaited<ReturnType<typeof createMCPClient>>['client']
   let cleanup: (() => Promise<void>) | null = null
   let testCtx: TestContext | null = null
+  let relayPort = 0
+  let serverUrl = ''
 
   beforeAll(async () => {
-    testCtx = await setupTestContext({ port: TEST_PORT, tempDirPrefix: 'pw-test-', toggleExtension: true })
+    testCtx = await setupTestContext({ port: 0, tempDirPrefix: 'pw-test-', toggleExtension: true })
+    relayPort = testCtx.port
+    serverUrl = `http://127.0.0.1:${testCtx.port}`
 
-    const result = await createMCPClient({ port: TEST_PORT })
+    const result = await createMCPClient({ port: relayPort })
     client = result.client
     cleanup = result.cleanup
   }, 600000)
@@ -129,7 +131,7 @@ describe('Relay Core Tests', () => {
   it('should emit download events for both Browser and Page domains in extension mode', async () => {
     const browserContext = getBrowserContext()
     const serviceWorker = await getExtensionServiceWorker(browserContext)
-    const logFilePath = LOG_CDP_FILE_PATH
+    const logFilePath = testCtx!.cdpLogFilePath
     const logLineCountBefore = fs.existsSync(logFilePath)
       ? fs
           .readFileSync(logFilePath, 'utf-8')
@@ -175,7 +177,7 @@ describe('Relay Core Tests', () => {
     })
 
     const directBrowser = await withTimeout({
-      promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+      promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
       timeoutMs: 10000,
       errorMessage: 'Timed out connecting over CDP for download reproduction test',
     })
@@ -280,7 +282,7 @@ describe('Relay Core Tests', () => {
   it('should ignore duplicate dialog dismissals from multiple CDP clients', async () => {
     const browserContext = getBrowserContext()
     const serviceWorker = await getExtensionServiceWorker(browserContext)
-    const logFilePath = `${process.cwd()}/relay-server.log`
+    const logFilePath = testCtx!.logFilePath
     const logLineCountBefore = fs.existsSync(logFilePath)
       ? fs
           .readFileSync(logFilePath, 'utf-8')
@@ -323,12 +325,12 @@ describe('Relay Core Tests', () => {
       })
 
       browserA = await withTimeout({
-        promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+        promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
         timeoutMs: 10000,
         errorMessage: 'Timed out connecting first CDP client for dialog test',
       })
       browserB = await withTimeout({
-        promise: chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT })),
+        promise: chromium.connectOverCDP(getCdpUrl({ port: relayPort })),
         timeoutMs: 10000,
         errorMessage: 'Timed out connecting second CDP client for dialog test',
       })
@@ -853,7 +855,7 @@ describe('Relay Core Tests', () => {
     const pageB = await browserContext.newPage()
 
     const createCliSession = async (): Promise<string> => {
-      const response = await fetch(`${SERVER_URL}/cli/session/new`, {
+      const response = await fetch(`${serverUrl}/cli/session/new`, {
         method: 'POST',
         headers: JSON_HEADERS,
         body: JSON.stringify({}),
@@ -862,7 +864,7 @@ describe('Relay Core Tests', () => {
       return result.id
     }
     const executeCli = async ({ sessionId, code }: { sessionId: string; code: string }) => {
-      const response = await fetch(`${SERVER_URL}/cli/execute`, {
+      const response = await fetch(`${serverUrl}/cli/execute`, {
         method: 'POST',
         headers: JSON_HEADERS,
         body: JSON.stringify({ sessionId, code }),
@@ -920,7 +922,7 @@ describe('Relay Core Tests', () => {
       await Promise.all([pageA.close(), pageB.close()])
       await Promise.all(
         [sessionA, sessionB].filter(Boolean).map(async (sessionId) => {
-          await fetch(`${SERVER_URL}/cli/session/delete`, {
+          await fetch(`${serverUrl}/cli/session/delete`, {
             method: 'POST',
             headers: JSON_HEADERS,
             body: JSON.stringify({ sessionId }),

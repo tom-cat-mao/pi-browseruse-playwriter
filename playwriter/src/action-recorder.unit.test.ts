@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { BrowserContext } from '@xmorse/playwright-core'
 import {
   ActionRecordingManager,
+  getRecordingsDir,
   formatAmbiguousRecordingsError,
   isTelemetryUrl,
   MAX_ACTIVE_RECORDINGS,
@@ -42,6 +43,29 @@ async function withTempRecordings(fn: (dir: string) => Promise<void>) {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
+
+describe('getRecordingsDir', () => {
+  test('prefers PLAYWRITER_RECORDINGS_DIR, then PI_BROWSER_DATA_DIR, then legacy ~/.playwriter', () => {
+    const savedPw = process.env.PLAYWRITER_RECORDINGS_DIR
+    const savedData = process.env.PI_BROWSER_DATA_DIR
+    try {
+      delete process.env.PLAYWRITER_RECORDINGS_DIR
+      delete process.env.PI_BROWSER_DATA_DIR
+      expect(getRecordingsDir()).toBe(path.join(os.homedir(), '.playwriter', 'recordings'))
+
+      process.env.PI_BROWSER_DATA_DIR = '/var/tmp/managed-browser-data'
+      expect(getRecordingsDir()).toBe(path.join('/var/tmp/managed-browser-data', 'recordings'))
+
+      process.env.PLAYWRITER_RECORDINGS_DIR = '/var/tmp/explicit-recordings'
+      expect(getRecordingsDir()).toBe('/var/tmp/explicit-recordings')
+    } finally {
+      if (savedPw === undefined) delete process.env.PLAYWRITER_RECORDINGS_DIR
+      else process.env.PLAYWRITER_RECORDINGS_DIR = savedPw
+      if (savedData === undefined) delete process.env.PI_BROWSER_DATA_DIR
+      else process.env.PI_BROWSER_DATA_DIR = savedData
+    }
+  })
+})
 
 function wait(ms: number) {
   return new Promise<void>((resolve) => {

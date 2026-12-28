@@ -17,22 +17,23 @@ import {
 } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19995
 
 describe('Popup window relocation', () => {
   let client: Awaited<ReturnType<typeof createMCPClient>>['client']
   let cleanup: (() => Promise<void>) | null = null
   let testCtx: TestContext | null = null
+  let relayPort = 0
   let htmlServer: SimpleServer | null = null
 
   beforeAll(async () => {
     testCtx = await setupTestContext({
-      port: TEST_PORT,
+      port: 0,
       tempDirPrefix: 'pw-popup-test-',
       toggleExtension: true,
     })
+    relayPort = testCtx.port
 
-    const result = await createMCPClient({ port: TEST_PORT })
+    const result = await createMCPClient({ port: relayPort })
     client = result.client
     cleanup = result.cleanup
 

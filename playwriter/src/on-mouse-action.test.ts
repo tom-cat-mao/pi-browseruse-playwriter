@@ -17,18 +17,19 @@ import {
 } from './test-utils.js'
 import './test-declarations.js'
 
-const TEST_PORT = 19994
 
 describe('onMouseAction callback', () => {
   let cleanup: (() => Promise<void>) | null = null
   let testCtx: TestContext | null = null
+  let relayPort = 0
 
   beforeAll(async () => {
     testCtx = await setupTestContext({
-      port: TEST_PORT,
+      port: 0,
       tempDirPrefix: 'pw-mouse-action-test-',
       toggleExtension: true,
     })
+    relayPort = testCtx.port
   }, 600000)
 
   afterAll(async () => {
@@ -50,7 +51,7 @@ describe('onMouseAction callback', () => {
     })
     await new Promise((r) => { setTimeout(r, 200) })
 
-    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const contexts = directBrowser.contexts()
     const pages = contexts[0].pages()
     const targetPage = pages.find((p) => p.url().startsWith('data:'))
@@ -87,7 +88,7 @@ describe('onMouseAction callback', () => {
   it('should fire onMouseAction for locator.click()', async () => {
     const browserContext = testCtx!.browserContext
 
-    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const contexts = directBrowser.contexts()
     const pages = contexts[0].pages()
     const targetPage = pages.find((p) => p.url().startsWith('data:'))
@@ -117,7 +118,7 @@ describe('onMouseAction callback', () => {
   it('should animate ghost cursor from onMouseAction callback', async () => {
     const browserContext = testCtx!.browserContext
 
-    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     let targetPage: Page | null = null
     try {
       const contexts = directBrowser.contexts()
@@ -173,7 +174,7 @@ describe('onMouseAction callback', () => {
   it('should not fire when onMouseAction is set to null', async () => {
     const browserContext = testCtx!.browserContext
 
-    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: TEST_PORT }))
+    const directBrowser = await chromium.connectOverCDP(getCdpUrl({ port: relayPort }))
     const contexts = directBrowser.contexts()
     const pages = contexts[0].pages()
     const targetPage = pages.find((p) => p.url().startsWith('data:'))

@@ -113,17 +113,24 @@ export type RuntimeClientConfig = {
 /** Resolve runtime config from PI_BROWSER_HOST / PI_BROWSER_PORT / PI_BROWSER_TOKEN. */
 export function resolveRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeClientConfig {
   const token = env.PI_BROWSER_TOKEN || undefined;
-  const port = resolvePort(env.PI_BROWSER_PORT);
   const host = env.PI_BROWSER_HOST;
+  const port = env.PI_BROWSER_PORT ? resolvePort(env.PI_BROWSER_PORT) : undefined;
   const baseUrl = (() => {
-    if (!host) return `http://127.0.0.1:${port}`;
+    if (!host) return `http://127.0.0.1:${port ?? DEFAULT_RUNTIME_PORT}`;
     if (host.startsWith("http://") || host.startsWith("https://")) {
-      return new URL(host).origin;
+      const url = new URL(host);
+      if (port !== undefined) {
+        const urlPort = Number(url.port || (url.protocol === "https:" ? "443" : "80"));
+        if (port !== urlPort) {
+          throw new Error(`PI_BROWSER_PORT (${port}) conflicts with port in PI_BROWSER_HOST (${urlPort})`);
+        }
+      }
+      return url.origin;
     }
     // Bracket bare IPv6 literals so the URL parser accepts them (mirrors the
     // runtime side, which listens on 127.0.0.1 by default).
     const authority = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-    return new URL(`http://${authority}:${port}`).origin;
+    return new URL(`http://${authority}:${port ?? DEFAULT_RUNTIME_PORT}`).origin;
   })();
   return { baseUrl, token };
 }
@@ -132,7 +139,7 @@ export function resolveRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runt
 function resolvePort(raw: string | undefined): number {
   if (raw == null || raw === "") return DEFAULT_RUNTIME_PORT;
   const port = Number(raw);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (!/^\d+$/.test(raw) || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`PI_BROWSER_PORT must be an integer in 1..65535, got ${JSON.stringify(raw)}`);
   }
   return port;
@@ -563,7 +570,9 @@ export class BrowserRuntimeClient {
   }
 
   /** GET /browser/v1/capabilities. */
-  async getCapabilities(signal?: AbortSignal): Promise<BrowserCapabilities> {
+  async getCapabilities(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<BrowserCapabilities> {
+    const signal = options?.signal;
+    const timeoutMs = options?.timeoutMs ?? 3000;
     const endpoint = "/browser/v1/capabilities";
     // The whole exchange — fetch, non-2xx mapping, and body read/validation — is
     // inside the boundary so a stream that aborts mid-body (headers already in)
@@ -572,7 +581,7 @@ export class BrowserRuntimeClient {
     try {
       const res = await fetch(`${this.config.baseUrl}${endpoint}`, {
         headers: authHeaders(this.config),
-        signal: withTimeout(3000, signal),
+        signal: withTimeout(timeoutMs, signal),
       });
       if (!res.ok) throw await httpError(res, endpoint);
       return validateCapabilities(await readJson(res));

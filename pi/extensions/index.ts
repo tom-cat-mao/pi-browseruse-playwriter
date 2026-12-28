@@ -52,7 +52,7 @@ import type {
   BrowserTabCandidate,
 } from "@tom-cat/pi-browser-runtime/browser-protocol";
 import * as runtime from "./bootstrap.ts";
-import { RuntimeRequestError, type BrowserRuntimeClient } from "./runtime-client.ts";
+import { MAX_REQUEST_TIMEOUT_MS, RuntimeRequestError, type BrowserRuntimeClient } from "./runtime-client.ts";
 import { fillForm, MAX_FILL_FORM_FIELDS } from "./fill-form.ts";
 import {
   byteLen,
@@ -114,9 +114,40 @@ const MAX_RENDER_ARG_BYTES = 4_000;
 // when PI_BROWSER_TOOLS=always. Activation lives in memory keyed by sessionId
 // (never a module-global boolean), so sessions cannot activate each other.
 const GATEWAY_TOOL_NAME = "browser";
-const FLEET_TOOL_PREFIX = "browser_";
+/** The exact dormant fleet owned by this package — never a `browser_` prefix match. */
+export const FLEET_TOOL_NAMES = [
+  "browser_profiles",
+  "browser_groups",
+  "browser_tabs",
+  "browser_navigate",
+  "browser_snapshot",
+  "browser_extract",
+  "browser_click",
+  "browser_fill",
+  "browser_fill_form",
+  "browser_evaluate",
+  "browser_screenshot",
+  "browser_network",
+  "browser_logs",
+  "browser_execute",
+] as const;
+const FLEET_TOOL_SET: ReadonlySet<string> = new Set<string>(FLEET_TOOL_NAMES);
 const MAX_ACTIVATED_SESSIONS = 16;
 const activatedSessions = new Set<string>();
+// Fleet names this extension actually removed from each session's loadout, so
+// activating never re-enables a fleet tool the user had already switched off.
+const dormantHiddenFleet = new Map<string, string[]>();
+
+function rememberHiddenFleet(sessionId: string, names: readonly string[]): void {
+  const previous = dormantHiddenFleet.get(sessionId) ?? [];
+  dormantHiddenFleet.delete(sessionId);
+  dormantHiddenFleet.set(sessionId, [...new Set([...previous, ...names])]);
+  while (dormantHiddenFleet.size > MAX_ACTIVATED_SESSIONS) {
+    const oldest = dormantHiddenFleet.keys().next().value;
+    if (oldest === undefined) break;
+    dormantHiddenFleet.delete(oldest);
+  }
+}
 
 /** PI_BROWSER_TOOLS=always keeps the whole fleet resident in every session. */
 function browserToolsAlwaysOn(): boolean {
@@ -678,7 +709,7 @@ export default function (pi: ExtensionAPI) {
         : undefined;
     if (captureLine) pushText(`\n${captureLine}`);
 
-    // 3) Page logs — last N lines, capped in total bytes.
+    // 3) Page logs — last N lines, capped in total bytes, with a visible notice.
     let logTruncated = false;
     if (data.logs && data.logs.length > 0) {
       const tail = data.logs.slice(-MAX_LOG_LINES);
@@ -688,7 +719,8 @@ export default function (pi: ExtensionAPI) {
         joined = sliceToBytes(joined, MAX_LOG_BYTES);
         logTruncated = true;
       }
-      pushText(`\nPage logs:\n${joined}`);
+      const notice = logTruncated ? `\n… page logs truncated (showing ${tail.length} line(s); full fetched batch in details)` : "";
+      pushText(`\nPage logs:\n${joined}${notice}`);
     }
 
     // 4) Artifact descriptors (small): the durable copy on disk, with its real
@@ -1204,25 +1236,19 @@ export default function (pi: ExtensionAPI) {
 
   // --- gateway (always resident) --------------------------------------------
 
-  /**
-   * Fleet names that exist in the registry but are missing from `active`, the
-   * live loadout. getAllTools() is the registry, NOT the active set: it is read
-   * only to learn the fleet's names, while getActiveTools() seeds the result, so
-   * a tool the user switched off is never switched back on here.
-   */
-  function missingFleetToolNames(active: string[]): string[] {
-    return (pi.getAllTools?.() ?? [])
-      .map((tool) => tool.name)
-      .filter((name) => name.startsWith(FLEET_TOOL_PREFIX) && !active.includes(name));
+  /** Only tools we hid (or the full fleet when no filter ran) that are missing from `active`. */
+  function missingFleetToolNames({ active, hiddenNames }: { active: string[]; hiddenNames: readonly string[] }): string[] {
+    return hiddenNames.filter((name) => {
+      return FLEET_TOOL_SET.has(name) && !active.includes(name);
+    });
   }
 
   pi.registerTool({
     name: GATEWAY_TOOL_NAME,
     label: "Browser",
     description:
-      "Activate this session's browser tools (browser_profiles, browser_groups, browser_tabs, browser_navigate, " +
-      "browser_snapshot, browser_extract, browser_click, browser_fill, browser_fill_form, browser_evaluate, browser_screenshot, " +
-      "browser_network, browser_logs, browser_execute). They stay dormant to keep the prompt small — call this first " +
+      `Activate this session's browser tools (${FLEET_TOOL_NAMES.join(", ")}). ` +
+      "They stay dormant to keep the prompt small — call this first " +
       "whenever the task involves the user's browser tabs or pages: reading, driving, filling forms, or extracting " +
       "web content. Idempotent.",
     promptSnippet: "Activate the browser_* tools for this session",
@@ -1245,7 +1271,8 @@ export default function (pi: ExtensionAPI) {
       // dormancy filter (there the fleet is resident and there is nothing to do).
       if (typeof pi.getActiveTools === "function" && typeof pi.setActiveTools === "function") {
         const active = pi.getActiveTools();
-        const missing = missingFleetToolNames(active);
+        const hidden = dormantHiddenFleet.get(sessionId) ?? FLEET_TOOL_NAMES;
+        const missing = missingFleetToolNames({ active, hiddenNames: hidden });
         if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
       }
       // Flagged only once the live loadout write has landed: a throw above leaves
@@ -1751,7 +1778,7 @@ export default function (pi: ExtensionAPI) {
     label: "Browser Click",
     description:
       "Click an element in a managed tab. Pass either a snapshot ref (aria-ref=eN or @eN) with the snapshotId it came " +
-      "from, or a plain Playwright selector — CSS, text=, or role= — which needs no snapshot. Selectors match " +
+      "from, or a strict selector (CSS or role= on Chrome and Firefox, text= on Chrome) which needs no snapshot. Selectors match " +
       "strictly — zero or multiple matches is an error, never a guess.",
     promptSnippet: "Click an element by ref or CSS selector",
     parameters: Type.Object({
@@ -1783,8 +1810,8 @@ export default function (pi: ExtensionAPI) {
     label: "Browser Fill",
     description:
       "Set text into an input/textarea/contenteditable; existing content is replaced. Target by " +
-      "snapshot ref (aria-ref=eN / @eN with its snapshotId) or a plain Playwright selector — CSS, text=, or role= — " +
-      "matching one element with no snapshot. To append, read the value with browser_evaluate, concatenate and fill that.",
+      "snapshot ref (aria-ref=eN / @eN with its snapshotId) or a strict selector (CSS/role= on Chrome and Firefox, " +
+      "text= on Chrome) matching one element with no snapshot. To append, read the value with browser_evaluate, concatenate and fill that.",
     promptSnippet: "Fill inputs and rich-text editors",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
@@ -1821,16 +1848,16 @@ export default function (pi: ExtensionAPI) {
     name: "browser_fill_form",
     label: "Browser Fill Form",
     description:
-      "Fill many fields of one form in one deterministic call. Every strict selector (CSS, or text=/role=/internal:label= " +
-      "as browser_fill takes on that tab) is resolved before anything is typed: if one matches zero or more than one element, " +
-      "nothing is filled and every failing selector is reported. Then one page.fill per field, in order (max 30). No snapshot " +
+      `Fill many fields of one form in one deterministic call (needs page.extract; CSS/role= on Chrome and Firefox, ` +
+      `text=/internal:label= on Chrome). Every strict selector is resolved first: zero or multiple matches fills nothing ` +
+      `and reports every failing selector. Then one page.fill per field in order (max ${MAX_FILL_FORM_FIELDS}). No snapshot ` +
       "refs (aria-ref=eN / @eN). Stops at the first failed fill; outcome=unknown may have partially applied.",
     promptSnippet: "Fill many fields of one form in one deterministic batch",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
       fields: Type.Array(
         Type.Object({
-          selector: Type.String({ description: "strict CSS/text=/role=/internal:label=" }),
+          selector: Type.String({ description: "strict CSS/role= (Chrome, Firefox) or text=/internal:label= (Chrome)" }),
           value: Type.String({ description: "replaces the field's content" }),
         }),
         { minItems: 1, maxItems: MAX_FILL_FORM_FIELDS, description: "one entry per field, filled in order" },
@@ -1897,13 +1924,14 @@ export default function (pi: ExtensionAPI) {
     name: "browser_screenshot",
     label: "Browser Screenshot",
     description:
-      "Screenshot a managed tab. The image returns inline (when the model can see images) and is saved when a path is " +
-      "given; fullPage captures the whole scrollable page, labels overlays interactive-element labels. Use it for visual " +
-      "questions only — browser_snapshot is cheaper for text.",
+      "Screenshot a managed tab. The image returns inline (when the model sees images); fullPage captures the whole page, " +
+      "labels overlays interactive-element labels. Visual questions only — browser_snapshot is cheaper for text.",
     promptSnippet: "Screenshot a managed tab",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
-      path: Type.Optional(Type.String({ description: "absolute path" })),
+      path: Type.Optional(
+        Type.String({ description: "absolute filesystem path (any writable path, not confined to artifacts dir)" }),
+      ),
       fullPage: Type.Optional(Type.Boolean()),
       labels: Type.Optional(Type.Boolean()),
     }),
@@ -1994,12 +2022,14 @@ export default function (pi: ExtensionAPI) {
     name: "browser_logs",
     label: "Browser Logs",
     description:
-      "Return a managed tab's buffered console/log output, most recent last. Use after an action to catch hydration errors, " +
-      "failed requests, and runtime exceptions; no listeners needed.",
+      "Return a managed tab's buffered console/log output, most recent last (fetches 1–500 lines, last 50 shown inline). " +
+      "Use after an action to catch hydration errors, failed requests, and runtime exceptions; no listeners needed.",
     promptSnippet: "Read a managed tab's buffered console logs",
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
-      limit: Type.Optional(Type.Integer({ minimum: 1, description: "max lines" })),
+      limit: Type.Optional(
+        Type.Integer({ minimum: 1, maximum: 500, description: "lines to fetch (default 500 on Chrome, 100 on Firefox)" }),
+      ),
     }),
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       return run({
@@ -2031,7 +2061,9 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       tabId: Type.String({ description: "Managed tab" }),
       code: Type.String(),
-      timeout: Type.Optional(Type.Integer({ minimum: 1000, description: "ms (runtime caps 120000)" })),
+      timeout: Type.Optional(
+        Type.Integer({ minimum: 1, description: `ms (1–${MAX_REQUEST_TIMEOUT_MS}, runtime deadline)` }),
+      ),
     }),
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
       return run({
@@ -2102,18 +2134,21 @@ export default function (pi: ExtensionAPI) {
     // present from 0.87 on: treat a missing list as "nothing to filter" (an
     // older harness has no loadout to rewrite) instead of emptying it.
     const selectedTools = event.systemPromptOptions.selectedTools;
-    if (!selectedTools?.some((name) => name.startsWith(FLEET_TOOL_PREFIX))) return;
-    event.systemPromptOptions.selectedTools = selectedTools.filter((name) => !name.startsWith(FLEET_TOOL_PREFIX));
+    const presentFleet = selectedTools?.filter((name) => FLEET_TOOL_SET.has(name)) ?? [];
+    if (!selectedTools || presentFleet.length === 0) return;
+    rememberHiddenFleet(sessionId, presentFleet);
+    event.systemPromptOptions.selectedTools = selectedTools.filter((name) => !FLEET_TOOL_SET.has(name));
   });
 
   // session.release only: frees this session's workers/CDP clients. Never
-  // deletes groups/tabs or changes persistent ownership; never stops the runtime.
+  // deletes groups/tabs or changes persistent ownership; never stops the runtime
+  // or drops the shared process-wide runtime cache other sessions may be using.
   // Only THIS session's page context is dropped — other sessions keep theirs.
   pi.on("session_shutdown", async (_event, ctx) => {
     const sessionId = runtime.sessionId(ctx);
     activatedSessions.delete(sessionId);
+    dormantHiddenFleet.delete(sessionId);
     pageContext.clear(sessionId);
     await runtime.releaseSession(ctx, `shutdown:${sessionId}`).catch(() => {});
-    runtime.reset();
   });
 }

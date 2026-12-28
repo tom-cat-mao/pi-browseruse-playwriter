@@ -8,6 +8,7 @@
  * can assert 400/401/200-ok:false paths and malformed bodies.
  */
 import http from "node:http";
+import net from "node:net";
 
 export type RecordedRequest = {
   method: string;
@@ -101,6 +102,33 @@ export async function startTestServer(initial?: Handler): Promise<TestServer> {
           if (err) reject(err);
           else resolve();
         });
+      }),
+  };
+}
+
+/**
+ * Ephemeral loopback TCP listener that destroys every connection immediately:
+ * deterministic `runtime-unreachable` without assuming port 1 is unbound.
+ */
+export async function startResettingServer(): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.destroy();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("failed to bind resetting server");
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
       }),
   };
 }

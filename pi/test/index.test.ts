@@ -7,11 +7,11 @@
  */
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import factory from "../extensions/index.ts";
+import factory, { FLEET_TOOL_NAMES } from "../extensions/index.ts";
 import * as bootstrap from "../extensions/bootstrap.ts";
 import { fillForm, MAX_FILL_FORM_FIELDS, validateFillFormFields, type FillFormValidation } from "../extensions/fill-form.ts";
 import { PageContextStore } from "../extensions/page-context.ts";
-import { BrowserRuntimeClient } from "../extensions/runtime-client.ts";
+import { BrowserRuntimeClient, MAX_REQUEST_TIMEOUT_MS } from "../extensions/runtime-client.ts";
 import { startTestServer, validCapabilities, validProfile, type TestServer } from "./test-server.ts";
 
 type ContentBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
@@ -93,23 +93,8 @@ function makeCtx(sessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee") {
   return { sessionManager: { getSessionId: () => sessionId }, cwd: "/tmp", model: { input: ["text"] } };
 }
 
-/** The 14 dormant page tools the `browser` gateway activates. */
-const FLEET_TOOL_NAMES = [
-  "browser_profiles",
-  "browser_groups",
-  "browser_tabs",
-  "browser_navigate",
-  "browser_snapshot",
-  "browser_extract",
-  "browser_click",
-  "browser_fill",
-  "browser_fill_form",
-  "browser_evaluate",
-  "browser_screenshot",
-  "browser_network",
-  "browser_logs",
-  "browser_execute",
-];
+/** The 14 dormant page tools the `browser` gateway activates (single source in index.ts). */
+const EXPECTED_FLEET_SIZE = 14;
 
 /** A before_agent_start event carrying one request's tool loadout. */
 function makeLoadoutEvent(selectedTools: string[]) {
@@ -345,9 +330,10 @@ describe("extension factory registration", () => {
     const descriptionOf = (name: string): string => tools.find((tool) => tool.name === name)!.description;
 
     for (const name of ["browser_click", "browser_fill"]) {
-      expect(descriptionOf(name), name).toContain("text=");
+      expect(descriptionOf(name), name).toContain("text= on Chrome");
       expect(descriptionOf(name), name).toContain("role=");
       expect(descriptionOf(name), name).toContain("no snapshot");
+      expect(descriptionOf(name), name).not.toContain("CSS, text=, or role=");
     }
     const snapshotGuidelines = tools.find((tool) => tool.name === "browser_snapshot")!.promptGuidelines!.join("\n");
     expect(snapshotGuidelines).toContain("Skip browser_snapshot");
@@ -384,8 +370,30 @@ describe("extension factory registration", () => {
     }>).fields;
     expect(fields.type).toBe("array");
     expect(fields.minItems).toBe(1);
-    expect(fields.maxItems).toBe(30);
+    expect(fields.maxItems).toBe(MAX_FILL_FORM_FIELDS);
     expect(fields.items?.required).toEqual(["selector", "value"]);
+    expect(fillForm.description).toContain(`max ${MAX_FILL_FORM_FIELDS}`);
+    expect(fillForm.description).toContain("page.extract");
+  });
+
+  it("declares timeout and log limits matching the runtime contract", () => {
+    const { pi, tools } = makeMockPi();
+    factory(pi as never);
+    const executeTimeout = (
+      tools.find((t) => t.name === "browser_execute")!.parameters.properties as Record<string, { minimum?: number; description?: string }>
+    ).timeout;
+    expect(executeTimeout.minimum).toBe(1);
+    expect(executeTimeout.description).toContain(String(MAX_REQUEST_TIMEOUT_MS));
+    const logsLimit = (
+      tools.find((t) => t.name === "browser_logs")!.parameters.properties as Record<string, { minimum?: number; maximum?: number }>
+    ).limit;
+    expect(logsLimit.minimum).toBe(1);
+    expect(logsLimit.maximum).toBe(500);
+    expect(FLEET_TOOL_NAMES).toHaveLength(EXPECTED_FLEET_SIZE);
+    expect(new Set(FLEET_TOOL_NAMES).size).toBe(EXPECTED_FLEET_SIZE);
+    const names = tools.map((t) => t.name);
+    expect(names[0]).toBe("browser");
+    expect([...names].slice(1).sort()).toEqual([...FLEET_TOOL_NAMES].sort());
   });
 });
 
@@ -426,14 +434,60 @@ describe("browser tool dormancy (gateway activation)", () => {
 
   it("filters the whole dormant fleet out of the loadout and keeps everything else", async () => {
     const handler = beforeAgentStartHandler();
-    const event = makeLoadoutEvent([...FLEET_TOOL_NAMES, "browser", "read", "bash"]);
+    const event = makeLoadoutEvent([...FLEET_TOOL_NAMES, "browser", "browser_extra", "read", "bash"]);
 
     await handler(event, makeCtx("session-filter"));
 
-    expect(event.systemPromptOptions.selectedTools).toEqual(["browser", "read", "bash"]);
+    expect(event.systemPromptOptions.selectedTools).toEqual(["browser", "browser_extra", "read", "bash"]);
     for (const name of FLEET_TOOL_NAMES) {
       expect(event.systemPromptOptions.selectedTools, name).not.toContain(name);
     }
+  });
+
+  it("never re-enables a user-disabled fleet tool or restores tools it did not hide", async () => {
+    const initial: string[] = FLEET_TOOL_NAMES.filter((name) => name !== "browser_click");
+    initial.push("browser_extra", "browser", "read");
+    const { pi, tools, handlers, activeTools } = makeMockPi(initial);
+    factory(pi as never);
+
+    const dormant = makeLoadoutEvent(initial);
+    await handlers.get("before_agent_start")!(dormant, makeCtx("session-user-disabled"));
+    expect(dormant.systemPromptOptions.selectedTools).toEqual(["browser_extra", "browser", "read"]);
+
+    // Real Pi semantics (agent-session.js): editing selectedTools in before_agent_start
+    // does not change getActiveTools(), so gateway must not write loadout or re-add browser_click.
+    expect(activeTools()).toEqual(initial);
+    const gateway = tools.find((t) => t.name === "browser")!;
+    await gateway.execute("call-restore-1", {}, undefined, undefined, makeCtx("session-user-disabled"));
+    expect(activeTools()).toEqual(initial);
+
+    // Harness variant where the live active set mirrors the filtered loadout:
+    // gateway restores only what it hid, still excluding the user-disabled browser_click.
+    const sessionId = "session-mirrored-disabled";
+    const mirrored = makeLoadoutEvent(initial);
+    const mock2 = makeMockPi(initial);
+    factory(mock2.pi as never);
+    await mock2.handlers.get("before_agent_start")!(mirrored, makeCtx(sessionId));
+    mock2.pi.setActiveTools(mirrored.systemPromptOptions.selectedTools);
+    const gateway2 = mock2.tools.find((t) => t.name === "browser")!;
+    await gateway2.execute("call-restore-2", {}, undefined, undefined, makeCtx(sessionId));
+    expect(mock2.activeTools()).toContain("browser_tabs");
+    expect(mock2.activeTools()).toContain("browser_extra");
+    expect(mock2.activeTools()).not.toContain("browser_click");
+  });
+
+  it("session_shutdown releases only that session and keeps the shared runtime cache", async () => {
+    const { pi, handlers } = makeMockPi();
+    factory(pi as never);
+    await bootstrap.ensureRuntime();
+    expect(bootstrap.boundCapabilities()).toEqual(validCapabilities);
+    const before = server.requests.filter((r) => r.url.endsWith("/capabilities")).length;
+
+    await handlers.get("session_shutdown")!({}, makeCtx("session-shutdown-cache"));
+
+    expect(bootstrap.boundCapabilities()).toEqual(validCapabilities);
+    await bootstrap.ensureRuntime();
+    expect(server.requests.filter((r) => r.url.endsWith("/capabilities"))).toHaveLength(before);
   });
 
   /**
@@ -874,6 +928,20 @@ describe("tool execution shaping (real HTTP runtime)", () => {
     expect(Buffer.byteLength(t, "utf8")).toBeLessThan(95_000);
     // The tiny structured id is never dropped.
     expect(t).toContain("snap-big");
+    expect(t).toContain("page logs truncated");
+    expect(res.details.logTruncated).toBe(true);
+  });
+
+  it("tells the model when browser_logs drops earlier lines from inline text", async () => {
+    runtimeHandler(() => ({ logs: Array.from({ length: 80 }, (_v, i) => `log-line-${i}`) }));
+    const logs = toolByName("browser_logs");
+    const res = await logs.execute("call-logs-80", { tabId: "t", limit: 80 }, undefined, undefined, makeCtx());
+    const t = textOf(res.content);
+    expect(t).toContain("Page logs:\n");
+    expect(t).toContain("log-line-79");
+    expect(t).not.toContain("log-line-0\n");
+    expect(t).toContain("page logs truncated");
+    expect(res.details.logs).toHaveLength(80);
   });
 
   it("measures the budget in UTF-8 bytes for multibyte (Chinese) content", async () => {
@@ -2910,7 +2978,7 @@ describe("tool execution shaping (real HTTP runtime)", () => {
           makeCtx(),
         ),
       ).rejects.toThrow(
-        'filled nothing: resolving field 1 ("#a") failed — Firefox profile does not support page.extract · code=unsupported-capability · outcome=not-started',
+        /filled nothing: resolving field 1 \("#a"\) failed — Firefox profile does not support page\.extract · code=unsupported-capability · outcome=not-started.*page\.extract, which browser_fill_form needs.*browser_fill per field/,
       );
       // The refusal is about the probe, not the selectors: one attempt, no fill,
       // and no per-field blame hiding the real cause.
@@ -2967,6 +3035,40 @@ describe("tool execution shaping (real HTTP runtime)", () => {
       for (const field of stopped) {
         expect(field.error).toContain("resolution stopped early: exceeded the 0.6s batch resolve budget");
       }
+    });
+
+    it("passes the remaining resolve budget as each probe's timeoutMs", async () => {
+      const timeouts: Array<number | undefined> = [];
+      server.setHandler(async (req) => {
+        const body = req.body as WireOp & { timeoutMs?: number };
+        if (body.operation.kind === "page.extract") {
+          timeouts.push(body.timeoutMs);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return {
+            json: { requestId: body.requestId, ok: true, data: { text: '<input id="a">', pageInfo: batchPageInfo } },
+          };
+        }
+        return {
+          json: { requestId: body.requestId, ok: true, data: { text: "Filled", pageInfo: batchPageInfo } },
+        };
+      });
+
+      await fillForm({
+        client: new BrowserRuntimeClient({ baseUrl: server.baseUrl }),
+        sessionId: "session-budget-timeout",
+        cwd: undefined,
+        signal: undefined,
+        toolCallId: "call-budget-timeout",
+        tabId: batchTabId,
+        fields: fieldsOf("#a", "#b", "#c"),
+        resolveBudgetMs: 600,
+      });
+
+      expect(timeouts).toHaveLength(3);
+      expect(timeouts[0]).toBeLessThanOrEqual(600);
+      expect(timeouts[0]).toBeGreaterThan(400);
+      expect(timeouts[1]!).toBeLessThan(timeouts[0]!);
+      expect(timeouts[2]!).toBeLessThan(timeouts[1]!);
     });
 
     it("renders the batch row and the folded call line from its report", async () => {

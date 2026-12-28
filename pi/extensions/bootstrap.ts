@@ -10,6 +10,8 @@
 
 import child_process from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import url from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BrowserCapabilities } from "@tom-cat/pi-browser-runtime/browser-protocol";
@@ -25,8 +27,12 @@ import {
 // on the next tool use is honored (see reset() callers in index.ts run()).
 let clientRef: BrowserRuntimeClient | null = null;
 let capabilities: BrowserCapabilities | null = null;
-// Deduplicate concurrent first-use launches (Pi runs tools in parallel).
-let inflightStart: Promise<BrowserCapabilities> | null = null;
+// Deduplicate concurrent first-use launches per runtime endpoint (Pi runs tools in parallel).
+const inflightStarts = new Map<string, Promise<BrowserCapabilities>>();
+let generation = 0;
+
+export const CAPABILITIES_PROBE_TIMEOUT_MS = 3000;
+export const DEFAULT_RUNTIME_START_TIMEOUT_MS = 8000;
 
 export function getClient(): BrowserRuntimeClient {
   if (!clientRef) clientRef = new BrowserRuntimeClient(resolveRuntimeConfig());
@@ -38,14 +44,15 @@ export function boundCapabilities(): BrowserCapabilities | null {
 }
 
 /**
- * Drop all memoized process state so the next ensureRuntime() re-resolves the
- * client (picking up env changes) and re-probes/relaunches the runtime. Called
- * on session_shutdown and after a runtime-unreachable failure to allow recovery.
+ * Drop memoized client/capabilities after a runtime-unreachable failure so the
+ * next call re-resolves env and re-probes. An in-flight launch stays deduplicated
+ * across all sessions; a generation bump stops its stale result from repopulating
+ * this cache after a reset.
  */
 export function reset(): void {
+  generation++;
   clientRef = null;
   capabilities = null;
-  inflightStart = null;
 }
 
 /**
@@ -70,12 +77,17 @@ export function sessionId(ctx: ExtensionContext): string {
  */
 export async function ensureRuntime(signal?: AbortSignal): Promise<BrowserCapabilities> {
   if (capabilities) return capabilities;
-  if (!inflightStart) {
-    inflightStart = doEnsureRuntime().finally(() => {
-      inflightStart = null;
+  const clientConfig = getClient().config;
+  const key = `${clientConfig.baseUrl}\n${clientConfig.token ?? ""}`;
+  let shared = inflightStarts.get(key);
+  if (!shared) {
+    let tracked: Promise<BrowserCapabilities>;
+    tracked = doEnsureRuntime().finally(() => {
+      if (inflightStarts.get(key) === tracked) inflightStarts.delete(key);
     });
+    inflightStarts.set(key, tracked);
+    shared = tracked;
   }
-  const shared = inflightStart;
   if (!signal) return shared;
   // Race the shared launch against this caller's cancellation. The abort listener
   // is always removed once the race settles (either the launch won or the signal
@@ -111,10 +123,11 @@ function abortRace(signal: AbortSignal, cleanup: AbortSignal): Promise<never> {
 }
 
 async function doEnsureRuntime(): Promise<BrowserCapabilities> {
+  const startGeneration = generation;
   const client = getClient();
   const existing = await probeCapabilities(client);
   if (existing) {
-    capabilities = existing;
+    if (generation === startGeneration) capabilities = existing;
     return existing;
   }
   // Port is free. Only launch a runtime we own on a loopback address; a remote
@@ -126,7 +139,7 @@ async function doEnsureRuntime(): Promise<BrowserCapabilities> {
   }
   await launchRuntime(client.config);
   const started = await waitForRuntime(client);
-  capabilities = started;
+  if (generation === startGeneration) capabilities = started;
   return started;
 }
 
@@ -164,16 +177,40 @@ export async function probeCapabilities(client: BrowserRuntimeClient): Promise<B
   }
 }
 
-/** Loopback baseUrl means the runtime is (or should be) local to this machine. */
+/** Loopback http baseUrl means the runtime is (or should be) local to this machine. */
+export function isLocalRuntimeBaseUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+    const parts = host.split(".");
+    return (
+      parts.length === 4 &&
+      parts[0] === "127" &&
+      parts.every((part) => {
+      return /^\d{1,3}$/.test(part) && Number(part) <= 255;
+    })
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isLocalRuntime(config: RuntimeClientConfig): boolean {
-  const host = (() => {
-    try {
-      return new URL(config.baseUrl).hostname;
-    } catch {
-      return "";
-    }
-  })();
-  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  return isLocalRuntimeBaseUrl(config.baseUrl);
+}
+
+/**
+ * Pass the exact bare bind host and port from the probed baseUrl to the spawned
+ * runtime, so a full `http://host:port` PI_BROWSER_HOST never diverges from the
+ * runtime's PI_BROWSER_PORT default.
+ */
+export function resolveRuntimeLaunchEnv({ baseUrl, env }: { baseUrl: string; env: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
+  const url = new URL(baseUrl);
+  const bindHost = url.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(url.port || (url.protocol === "https:" ? "443" : "80"));
+  return { ...env, PI_BROWSER_HOST: bindHost, PI_BROWSER_PORT: String(port) };
 }
 
 /**
@@ -189,7 +226,8 @@ export function resolveRuntimeEntry(env: NodeJS.ProcessEnv = process.env): { com
   const explicit = env.PI_BROWSER_RUNTIME_PATH;
   if (explicit) {
     const isTypeScript = /\.(ts|mts|cts)$/.test(explicit);
-    return { command: isTypeScript ? "tsx" : process.execPath, args: [explicit] };
+    if (!isTypeScript) return { command: process.execPath, args: [explicit] };
+    return { command: process.execPath, args: [resolveTsxCliEntry(explicit), explicit] };
   }
   const packaged = resolvePackagedRuntimeBin();
   if (packaged) {
@@ -204,6 +242,20 @@ export function resolveRuntimeEntry(env: NodeJS.ProcessEnv = process.env): { com
  * root; the bin map then names the launcher script. Returns null if the package
  * is not installed in a resolvable location.
  */
+function resolveTsxCliEntry(explicitEntry: string): string {
+  const resolvers = [createRequire(path.resolve(explicitEntry)), createRequire(import.meta.url)];
+  for (const requireFrom of resolvers) {
+    try {
+      return requireFrom.resolve("tsx/cli");
+    } catch {
+      // Try the next resolver base.
+    }
+  }
+  throw new Error(
+    `PI_BROWSER_RUNTIME_PATH=${explicitEntry} is a TypeScript entry but tsx could not be resolved from the target checkout or the Pi package; point to the built bin-runtime.js instead`,
+  );
+}
+
 function resolvePackagedRuntimeBin(): string | null {
   try {
     const pkgUrl = import.meta.resolve("@tom-cat/pi-browser-runtime/package.json");
@@ -224,20 +276,24 @@ async function launchRuntime(config: RuntimeClientConfig): Promise<void> {
     const child = child_process.spawn(entry.command, entry.args, {
       detached: true,
       stdio: "ignore",
-      env: process.env,
+      env: resolveRuntimeLaunchEnv({ baseUrl: config.baseUrl, env: process.env }),
     });
     child.unref();
     await new Promise<void>((resolve, reject) => {
-      child.once("error", (err) => {
+      const timer = setTimeout(() => {
+        child.off("error", onError);
+        resolve();
+      }, 50);
+      const onError = (err: Error) => {
+        clearTimeout(timer);
         reject(err);
-      });
-      // The process stays alive; give the spawn a tick to surface ENOENT.
-      setTimeout(resolve, 50);
+      };
+      child.once("error", onError);
     });
   } catch (e) {
     const hint =
       entry.command === "pi-browser-runtime"
-        ? "install @tom-cat/pi-browser-runtime (E packages the `pi-browser-runtime` bin) or set PI_BROWSER_RUNTIME_PATH to a runtime-cli entry"
+        ? "install @tom-cat/pi-browser-runtime (it provides the `pi-browser-runtime` bin) or set PI_BROWSER_RUNTIME_PATH to a runtime-cli entry"
         : `check PI_BROWSER_RUNTIME_PATH=${process.env.PI_BROWSER_RUNTIME_PATH ?? "(unset)"}`;
     throw new Error(`could not launch the browser runtime (${entry.command}) at ${config.baseUrl}: ${String(e)}; ${hint}`, {
       cause: e,
@@ -246,13 +302,17 @@ async function launchRuntime(config: RuntimeClientConfig): Promise<void> {
 }
 
 /** Poll the runtime until it answers capabilities, or fail with a clear timeout. */
-async function waitForRuntime(client: BrowserRuntimeClient, timeoutMs = 8000): Promise<BrowserCapabilities> {
+async function waitForRuntime(
+  client: BrowserRuntimeClient,
+  timeoutMs = DEFAULT_RUNTIME_START_TIMEOUT_MS,
+): Promise<BrowserCapabilities> {
   const deadline = Date.now() + timeoutMs;
   let lastError: unknown;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 200));
+    const remainingMs = Math.max(1, deadline - Date.now());
     try {
-      return await client.getCapabilities();
+      return await client.getCapabilities({ timeoutMs: Math.min(CAPABILITIES_PROBE_TIMEOUT_MS, remainingMs) });
     } catch (e) {
       lastError = e;
       if (e instanceof RuntimeRequestError && (e.category === "unauthorized" || e.category === "protocol")) {
